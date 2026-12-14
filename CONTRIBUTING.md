@@ -1,6 +1,6 @@
 # Contributing to OpenVoiceKey
 
-Use the build and test commands in the README. Keep pull requests focused.
+Use the build and test commands in the README and the [release matrix](docs/TESTING.md). Keep pull requests focused.
 Include the operating system, test results, and anything left unverified.
 
 The Swift core owns the settings, cleanup rules, transcript expiration,
@@ -64,10 +64,9 @@ API keys, private dictations or screenshots of unrelated work in reports.
     selected, microphone access and a working model should suffice. With cursor
     output, check the global shortcut and Accessibility separately. Try Test key
     with an empty TextEdit field. Verify the field remains empty.
-16. Choose a disposable window with fictional names under Dictionary. Cancel
-    once. Then select a word, confirm and check that it clears after one local
-    take, expiry, a change of provider, or closing the window. Run this test
-    only with content you intend to share.
+16. Verify that Dictionary has manual spelling rules and no Choose Window
+    action. Standard builds must not link ScreenCaptureKit or request screen
+    permission. Generated image fixtures exercise local recognition only.
 17. Preview the top indicator, stop and immediately restart the preview.
     In Compact, verify the timer stays visible, actual input levels change
     with speech and hovering reveals no extra recording button. Check

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.0 · Build 13 · Unreleased Mac rehearsal
+
+- Keep a newer clipboard copy when dictation finishes, and retain a manual recovery path after editing failure or timeout.
+- Pin the window and the first observed field while waiting for the browser caret. Ignore late repeats of a held modifier.
+- Drain the local engine before quitting. Remove damaged history on launch when retention is Off. Explain how to recover an unreadable local profile.
+- Keep the manual dictionary and exclude the experimental window picker from standard builds. Label cloud connectors experimental. Add a previewable support summary.
+- Add signed-build gates, a hardened ad hoc rehearsal, cross-version profile checks, deterministic stress and offline performance tests.
+- External editor validation, physical devices, Developer ID, notarization, fresh installs and beta outcomes remain open.
+
 ## 0.9.0 · Mac preview (unreleased)
 
 - Display elapsed time and audio levels together in all three styles. Keep one stop button while recording. Double Escape and the menu still discard a take.

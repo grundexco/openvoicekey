@@ -16,7 +16,7 @@ offline with Whisper or bring your own OpenAI or Google API key.
 ## Get started
 
 The Mac preview requires macOS 14 or later on Apple silicon.
-The download above is 0.4.0. The screenshots show the 0.9.0 development build.
+The download above is 0.4.0. This checkout and its synthetic screenshots are 0.10.0 (build 13), a local rehearsal for 1.0. See [known limitations and recovery](docs/RELEASE.md).
 The ZIP is ad hoc signed and has no Apple notarization. macOS may prevent a
 downloaded build from opening. You can also build it locally with the steps below.
 
@@ -52,7 +52,7 @@ Click the icon on the right of the Mac menu bar for dictation,
 copy, setup and sound controls. Choose **Indicator → Menu bar icon**
 to switch between Waveform, Microphone, Key and Speech. Click the red close button or press **⌘W**
 to hide the window and Dock icon. The global shortcut stays active.
-Choose **Show dictation** from the waveform to bring the window back,
+Choose **Show dictation** from the menu icon to bring the window back,
 or **Quit OpenVoiceKey** to exit.
 
 If the icon is missing, check **Indicator → Restore icon**. On macOS 26,
@@ -69,7 +69,7 @@ three-minute automatic stop also skips insertion.
 
 Press **Esc twice within two seconds** to discard a recording
 or pending transcription. The first press shows a reminder. Holding Esc
-counts once. If another app owns Esc, use the indicator’s × button or press
+counts once. If another app owns Esc, choose **Cancel dictation** from the menu bar or press
 Esc twice inside OpenVoiceKey. The temporary Esc binding ends with the take.
 Cancelling cannot retract audio already sent to a cloud provider.
 
@@ -145,6 +145,8 @@ fixed during recording and respects Reduce Motion and Reduce Transparency.
 | Second clipboard | Keep one in-memory slot in OpenVoiceKey. Use the menu bar to insert, copy or clear it. Command-V is unchanged. |
 | Insert and copy | Keep a copy on the Mac clipboard and paste at the cursor you chose at Stop when allowed. |
 
+If you copy something after Stop while processing is still underway, your newer copy wins. Review the result and use Copy when ready.
+
 The second clipboard is separate from history. Clearing the matching transcript,
 expiration, replacing the slot or quitting releases it. A deliberate copy to the
 Mac clipboard leaves the slot intact.
@@ -177,21 +179,14 @@ These rules run locally after recognition. The recognizer can still change
 punctuation or omit words. Light cleanup targets common English fillers.
 There is no automatic training on edits.
 
-## Temporary spelling hints
+## Private spelling preferences
 
-In **Dictionary → Choose window…**, use the macOS picker to select a window
-you are comfortable sharing. OpenVoiceKey reads one image using Apple Vision
-on this Mac. Review the capitalized words it finds. Select up to eight and
-click **Use selected words** to give Whisper hints for one local take.
-Hints can steer recognition but cannot guarantee a spelling.
+Type preferred names and phrase substitutions in **Dictionary**. Recognition
+hints under **Prompts** apply to the selected model. This build excludes the
+experimental window picker and screen capture. It never needs Screen Recording
+permission. The image test uses generated text only.
 
-![Dictionary and window spelling](docs/dictionary.png)
-
-The app does not save the image or the candidate list. Confirmed hints
-expire after five minutes or when the next take starts. Changing models,
-sleeping the Mac or closing the window clears them too. The hint list stays
-out of cloud requests. Words that appear in a resulting transcript follow
-normal history and output preferences.
+![Local dictionary and sample rules](docs/dictionary.png)
 
 ## Model prompts
 
@@ -226,6 +221,9 @@ dictations before using them.
 | [OpenAI](https://developers.openai.com/api/docs/guides/speech-to-text/) | Cloud | Own key for `gpt-transcribe` |
 | [Google](https://ai.google.dev/gemini-api/docs/speech-to-text) | Cloud | Own key for `gemini-transcribe-1` |
 
+Cloud connectors are experimental. Automated tests use fixture responses only.
+Live service availability, authentication and costs require separate verification.
+
 Local models are free to use. The app downloads the selected weights from
 [Hugging Face](https://huggingface.co/ggerganov/whisper.cpp) and checks their
 size and SHA-256 digest against the [catalog](Resources/models.json).
@@ -238,7 +236,7 @@ The model stays warm for two minutes after use.
 
 - The local provider is the default. There is no automatic cloud fallback.
   No analytics, keystroke logging, continuous screen capture or background recording.
-  A single window image is read only after you choose it for temporary spelling hints.
+  Standard builds exclude window capture. No screen permission is requested.
 - Audio is processed in memory. OpenVoiceKey saves no audio files from dictation.
   With a cloud provider selected, a finished recording is sent to that provider.
   Its charges and data policies apply. Cancelling after upload starts cannot
@@ -250,13 +248,17 @@ The model stays warm for two minutes after use.
 - History defaults to seven days and at most 500 transcripts. In **Privacy** choose Off, 1, 7 or 30 days. Expiration runs at launch, on wake, when saving, and every
   15 minutes while open. Off clears saved history and keeps the latest result
   and any second clipboard result in memory until replaced, cleared or quit.
-- **Copy**, **System clipboard** and **Insert and copy** replace the Mac
+- **Copy**, **Copy summary**, **System clipboard** and **Insert and copy** replace the Mac
   clipboard. **Insert at cursor** can use a temporary paste in web editors
   and fields without direct insertion. It keeps a short-lived in-memory backup, skips
   protected or unreadable clipboard items, and restores the previous contents
   unless something else has changed them. macOS may ask to read the clipboard.
   Other apps and clipboard managers may retain copies even after history is
   cleared. Turn off ⌘V to use only direct insertion.
+
+**Privacy → Preview support summary** shows version, OS, model, an optional
+recognition time and status categories. Review before copying. Nothing is sent.
+See [support and safe reporting](docs/RELEASE.md#support).
 
 ## Build from source
 
@@ -284,7 +286,7 @@ The bundled executable accepts `--check-access` to print the process’s
 Accessibility, listening and posting preflight status and exit. This mode
 does not prompt, record or load the user profile.
 
-The build downloads the pinned [whisper.cpp](https://github.com/ggml-org/whisper.cpp)
+The verification scripts use Python 3. The build downloads the pinned [whisper.cpp](https://github.com/ggml-org/whisper.cpp)
 source, verifies its checksum, and links it into the Swift app. Models are separate.
 
 | Command | What it checks |
@@ -304,9 +306,13 @@ rebuild before running the smoke test.
 
 ## Project status
 
+The [validation guide](docs/TESTING.md) separates synthetic stress, app
+fixtures, physical Mac checks and beta evidence. Run the hardened rehearsal
+with **bash Scripts/package.sh --rehearsal**. It remains ad hoc signed.
+
 This first release targets Apple silicon. Live microphone capture, physical
 hotkey conflicts, text insertion across third-party apps, and paid provider
-calls need real-world testing. The macOS window picker also needs a hands-on check. Windows and Linux are future targets.
+calls need real-world testing. Windows and Linux are future targets.
 See the [test guide](CONTRIBUTING.md) before submitting a change.
 
 OpenVoiceKey is released under the [MIT license](LICENSE).
