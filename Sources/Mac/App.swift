@@ -48,6 +48,14 @@ import SwiftUI
             if testing {
                 Task {
                     do {
+                        if CommandLine.arguments.contains("--qualify") {
+                            let data = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+                                .appendingPathComponent(".build/smoke", isDirectory: true)
+                            try await app.qualify(folder: data)
+                            await app.shutdown()
+                            try FileManager.default.removeItem(at: root)
+                            exit(0)
+                        }
                         try await selfTest()
                         await app.shutdown()
                         print("PASS · app entry, shortcut capture, three indicators, isolated clipboards, local recognizer, dictionary and history")

@@ -96,6 +96,7 @@ enum BadgeMessage: Equatable {
     private var startedWithShortcut = false
     private let testing: Bool
     private var testInput: CaptureBuffer?
+    private var measuredRecognition = 0.0
     private var testBoard: NSPasteboard?
     private var outputBoard: NSPasteboard? { testing ? testBoard : .general }
     private var clipboardAtStop: Int?
@@ -808,7 +809,9 @@ enum BadgeMessage: Equatable {
             guard let model = local else { throw Problem("Choose an installed model.") }
             let hint = Spelling.hint(oneTimeNames, settings: settings)
             oneTimeNames = []
+            let recognitionStart = ProcessInfo.processInfo.systemUptime
             raw = try await engine.recognize(samples, model: model, path: store.models.appendingPathComponent(model.filename), hint: hint)
+            if testing { measuredRecognition = (ProcessInfo.processInfo.systemUptime - recognitionStart) * 1000 }
         } else {
             let provider = settings.provider
             raw = try await Cloud.transcribe(provider, key: Secrets.read(provider), samples: samples, prompt: settings.prompt)
@@ -1296,5 +1299,144 @@ extension Controller {
         try await runTake(moved: false)
         print("PASS · newer copies win during recognition and History Off preserves manual recovery")
         await engine.unload()
+    }
+}
+
+// Only reachable in the isolated --self-test profile. This uses the production
+// capture buffer, toggle, offline recognizer, cleanup, delivery and shutdown.
+extension Controller {
+    func qualify(folder: URL) async throws {
+        guard testing, let model = local, model.id == "base.en", settings.provider == .local,
+              !settings.prompt.wantsEditing, !settings.autoCheck else { throw Problem("Unexpected fixture configuration.") }
+        try store.fm.copyItem(at: folder.appendingPathComponent("Models/" + model.filename),
+                              to: store.models.appendingPathComponent(model.filename))
+        testAccess(mic: .authorized, insertion: true)
+        update(\.retention, 0)
+        update(\.cleanup, Cleanup.faithful)
+        update(\.output, Destination.cursor)
+        let board = NSPasteboard.withUniqueName()
+        testBoard = board
+        defer { board.releaseGlobally(); testBoard = nil; testInput = nil; fixtureTarget = nil }
+        _ = board.setString("untouched", forType: .string)
+        let rect = NSRect(x: 30, y: 130, width: 600, height: 64)
+        let panel = NSPanel(contentRect: rect, styleMask: [.nonactivatingPanel, .titled], backing: .buffered, defer: false)
+        panel.title = "OpenVoiceKey · Synthetic speed test"
+        panel.level = .floating
+        let editor = NSTextView(frame: NSRect(origin: .zero, size: rect.size))
+        editor.font = .systemFont(ofSize: 16)
+        editor.isRichText = false
+        editor.isEditable = false
+        panel.contentView = editor
+        panel.orderFrontRegardless()
+        defer { panel.orderOut(nil) }
+        var writes = 0
+        var insertion = 0.0
+        func clock() -> Double { ProcessInfo.processInfo.systemUptime * 1000 }
+        fixtureTarget = InsertionTarget(matches: { editor.string.isEmpty }, direct: { text in
+            let t = clock()
+            editor.textStorage?.replaceCharacters(in: NSRange(location: 0, length: 0), with: text)
+            editor.display()
+            panel.displayIfNeeded()
+            insertion = clock() - t
+            writes += 1
+            return .success
+        }, paste: { false })
+        func signal(_ number: Int, pad: Bool) throws -> CaptureBuffer {
+            let file = try AVAudioFile(forReading: folder.appendingPathComponent("phrases/\(number).wav"))
+            let format = file.processingFormat
+            guard format.sampleRate == 16000, format.channelCount == 1, file.length > 0, file.length <= 160000,
+                  let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 160000)
+            else { throw Problem("Invalid synthetic source.") }
+            try file.read(into: pcm)
+            let size = Int(pcm.frameLength)
+            if pad {
+                pcm.frameLength = 160000
+                (pcm.floatChannelData![0] + size).update(repeating: 0, count: 160000-size)
+            }
+            let input = CaptureBuffer(rate: 16000)
+            input.append(pcm)
+            return input
+        }
+        func take(_ n: Int, timed: Bool) async throws {
+            editor.string = ""
+            writes = 0
+            let prior = last?.id
+            testInput = try signal(max(1, n), pad: timed)
+            toggle(fromShortcut: true)
+            guard phase == .listening else { throw Problem("Start failed at \(n)") }
+            let t = clock()
+            toggle(fromShortcut: true)
+            await work?.value
+            if timed { try await Task.sleep(for: .milliseconds(17)) }
+            let duration = clock() - t
+            guard idle, let last, prior != last.id, !last.text.isEmpty, editor.string == last.text,
+                  writes == 1, recovery == nil, error.isEmpty, escape.scope == .off,
+                  !timed || (panel.isVisible && last.seconds == 10) else {
+                throw Problem("Cycle \(n) failed. Writes \(writes), phase \(phase.rawValue). \(error)")
+            }
+            if timed {
+                let values: [String: Any] = ["n": n, "raw": last.text, "total": duration,
+                                               "recognize": measuredRecognition, "insert": insertion]
+                print("TRIAL " + String(decoding: try JSONSerialization.data(withJSONObject: values), as: UTF8.self))
+                fflush(stdout)
+            }
+        }
+        for i in 0...50 { try await take(i, timed: true) }
+        panel.orderOut(nil)
+        let before = last
+        for amplitude: Float in [0, 0.0001, 0.0019] {
+            let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
+            let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 160000)!
+            pcm.frameLength = 160000
+            pcm.floatChannelData![0].update(repeating: amplitude, count: 160000)
+            let silent = CaptureBuffer(rate: 16000)
+            silent.append(pcm)
+            testInput = silent
+            writes = 0
+            toggle(fromShortcut: true)
+            toggle(fromShortcut: true)
+            await work?.value
+            guard idle, last == before, !error.isEmpty, writes == 0 else { throw Problem("Silent control emitted text.") }
+        }
+        print("PASS · 3 ten-second silent and below-threshold controls, no text")
+        // Every successful take counts once. Disturbances are extra and
+        // must not change the last transcript or emit anything themselves.
+        for i in 1...500 {
+            if i.isMultiple(of: 5) {
+                let saved = last
+                writes = 0
+                testInput = try signal(1, pad: false)
+                toggle(fromShortcut: true)
+                switch (i / 5) % 4 {
+                case 0: cancel()
+                case 1: toggle(fromShortcut: true); cancel(); await work?.value
+                case 2: fail(Problem("Fixture device disconnected"), session.token)
+                default: cancel(silent: true)
+                }
+                guard idle, last == saved, writes == 0 else { throw Problem("Interruption leak \(i)") }
+            }
+            try await take((i - 1) % 50 + 1, timed: false)
+            if i.isMultiple(of: 50) {
+                await engine.unload()
+                try await Task.sleep(for: .milliseconds(120))
+                var usage = rusage()
+                getrusage(RUSAGE_SELF, &usage)
+                var info = mach_task_basic_info()
+                var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: info) / 4)
+                let status = withUnsafeMutablePointer(to: &info) { ptr in
+                    ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                        task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count)
+                    }
+                }
+                guard status == KERN_SUCCESS else { throw Problem("Missing memory measurement.") }
+                print("CYCLES", i, "unloadedRSS", info.resident_size, "peak", usage.ru_maxrss,
+                      "cpuSeconds", usage.ru_utime.tv_sec + usage.ru_stime.tv_sec)
+                fflush(stdout)
+            }
+        }
+        let files = try store.fm.contentsOfDirectory(atPath: store.root.path)
+        guard Set(files) == ["Models", "settings.json"], history.isEmpty,
+              board.string(forType: .string) == "untouched" else { throw Problem("Unexpected data left in isolated store.") }
+        print("PASS · 500 full takes, 100 additional interruptions, 10 unloads, no saved audio or history")
     }
 }
