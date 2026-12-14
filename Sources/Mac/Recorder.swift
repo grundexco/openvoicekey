@@ -40,6 +40,8 @@ struct Recorder: View {
     @Environment(\.dismiss) private var dismiss
     @State private var candidate: KeyChord?
     @State private var invalid = false
+    @Environment(\.colorScheme) private var scheme
+    private var theme: OVKTheme { OVKTheme(scheme: scheme) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -48,18 +50,18 @@ struct Recorder: View {
                 .fixedSize(horizontal: false, vertical: true)
             Text(candidate?.label ?? "Press your shortcut")
                 .font(.system(size: 22, weight: .semibold, design: .rounded))
-                .foregroundStyle(candidate == nil ? Color.secondary : .primary)
+                .foregroundStyle(candidate == nil ? theme.secondary : theme.ink)
                 .frame(maxWidth: .infinity, minHeight: 76)
-                .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+                .background(theme.selected, in: RoundedRectangle(cornerRadius: 12))
                 .overlay(KeyField { key in candidate = key; invalid = key == nil })
             if invalid {
-                Text("Try a regular key or a combination without the Fn modifier.").foregroundStyle(.orange)
+                Text("Try a regular key or a combination without the Fn modifier.").foregroundStyle(theme.accent)
             } else if candidate?.modifierOnly == true {
                 Text("Works here immediately. Other apps need Input Monitoring or Accessibility. The usual Caps Lock and Globe actions may still occur.")
-                    .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(theme.accent).fixedSize(horizontal: false, vertical: true)
             } else if candidate?.modifiers == 0 {
                 Text("When enabled, this key will toggle dictation instead of typing normally in other apps.")
-                    .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(theme.accent).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("Tap and release a modifier to use it by itself. Some system shortcuts and media keys are reserved.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -68,9 +70,9 @@ struct Recorder: View {
                 Spacer()
                 Button("Cancel") { app.finishKey(nil); dismiss() }
                 Button("Save and enable") { app.finishKey(candidate, enable: true); dismiss() }
-                    .buttonStyle(.borderedProminent).disabled(candidate == nil)
+                    .buttonStyle(.borderedProminent).tint(OVKTheme.prominent).disabled(candidate == nil)
             }
-        }.padding(24).frame(width: 420)
+        }.padding(24).frame(width: 420).background(theme.canvas)
             .onAppear { app.recordKey() }
             .onDisappear { app.finishKey(nil) }
     }

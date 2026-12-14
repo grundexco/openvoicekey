@@ -2,31 +2,36 @@ import AppKit
 
 @MainActor final class Feedback {
     private var bank = [Cue: NSSound]()
-    private var playing: NSSound?
+    var loaded: Bool { bank.count == Cue.allCases.count }
     private var pending: Task<Void, Never>?
 
     private let output: (Cue, NSSound) -> Bool
 
-    init(output: @escaping (Cue, NSSound) -> Bool = { _, sound in sound.play() }) {
+    init(directory: URL? = Bundle.main.resourceURL?.appendingPathComponent("Sounds"), output: @escaping (Cue, NSSound) -> Bool = { _, sound in sound.play() }) {
         self.output = output
         for cue in Cue.allCases {
-            bank[cue] = NSSound(data: PCM.wave(cue.samples))
+            if let url = directory?.appendingPathComponent(cue.filename),
+               let data = try? Data(contentsOf: url) {
+                bank[cue] = NSSound(data: data)
+            }
         }
     }
 
     func silence() {
         pending?.cancel()
         pending = nil
-        playing?.stop()
-        playing = nil
+        for sound in bank.values where sound.isPlaying { sound.stop() }
     }
 
     func play(_ cue: Cue, _ options: SoundOptions) {
-        silence()
+        pending?.cancel()
+        pending = nil
+        // Let a different cue finish its natural decay when taps are rapid.
         guard options.enabled, options.volume > 0, let sound = bank[cue] else { return }
         sound.volume = Float(min(1, options.volume))
+        if sound.isPlaying { sound.stop() }
         sound.currentTime = 0
-        if output(cue, sound) { playing = sound }
+        _ = output(cue, sound)
     }
 
     func afterStop(_ options: SoundOptions) {
@@ -42,7 +47,7 @@ import AppKit
     func finish(_ cue: Cue, _ options: SoundOptions, elapsed: TimeInterval) {
         pending?.cancel()
         guard options.enabled else { return }
-        let remaining = max(0, 0.112 - elapsed)
+        let remaining = max(0, (bank[.up]?.duration ?? 0.108) + 0.012 - elapsed)
         if remaining == 0 { play(cue, options); return }
         pending = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(remaining)) } catch { return }

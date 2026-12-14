@@ -6,7 +6,26 @@ import Foundation
     @MainActor static func main() async throws {
         // Exercise the production sounds and scheduler without sending audio to speakers.
         var played = [Cue]()
-        let feedback = Feedback { cue, sound in
+        let assets = URL(fileURLWithPath: "Resources/Sounds", isDirectory: true)
+        var distinct = Set<Data>()
+        for cue in Cue.allCases {
+            let url = assets.appendingPathComponent(cue.filename)
+            distinct.insert(try Data(contentsOf: url))
+            let sound = try AVAudioFile(forReading: url)
+            let format = sound.processingFormat
+            precondition(format.sampleRate == 48_000 && format.channelCount == 2)
+            precondition(sound.fileFormat.streamDescription.pointee.mBitsPerChannel == 24)
+            let decoded = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(sound.length))!
+            try sound.read(into: decoded)
+            for side in 0..<2 {
+                let samples = UnsafeBufferPointer(start: decoded.floatChannelData![side], count: Int(decoded.frameLength))
+                precondition(samples.first == 0 && samples.last == 0)
+                precondition(samples.allSatisfy { $0.isFinite && abs($0) < 0.9 })
+                precondition(samples.contains { abs($0) > 0.22 })
+            }
+        }
+        precondition(distinct.count == 6)
+        let feedback = Feedback(directory: assets) { cue, sound in
             precondition(sound.duration > 0 && sound.duration < 0.4)
             precondition(abs(sound.volume - 0.42) < 0.01)
             played.append(cue)

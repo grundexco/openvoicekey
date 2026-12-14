@@ -73,6 +73,7 @@ enum PreferencesPage: String, CaseIterable {
     @Published private(set) var busyID: String?
     @Published private(set) var progress = 0.0
     @Published var notice = ""
+    @Published private(set) var recovery: (title: String, detail: String)?
     @Published var error = ""
     var onChange: (() -> Void)?
     var showWindow: (() -> Void)?
@@ -356,7 +357,7 @@ enum PreferencesPage: String, CaseIterable {
     func clear(_ id: UUID? = nil) {
         do {
             history = try store.keep(id == nil ? [] : history.filter { $0.id != id }, days: settings.retention)
-            if id == nil || last?.id == id { last = nil }
+            if id == nil || last?.id == id { last = nil; recovery = nil }
             if id == nil || secondary?.id == id { secondary = nil }
             notice = id == nil ? "History cleared." : "Transcript deleted."
         } catch { self.error = "Couldn’t delete that history." }
@@ -375,7 +376,9 @@ enum PreferencesPage: String, CaseIterable {
     }
 
     func copy(_ entry: Entry) {
-        notice = writeClipboard(entry) ? "Copied to clipboard." : "Copy failed."
+        let copied = writeClipboard(entry)
+        if copied && last?.id == entry.id { recovery = nil }
+        notice = copied ? "Copied to the Mac clipboard." : "Copy failed. Select the text to copy it manually."
     }
 
     func clearSecondary() {
@@ -565,7 +568,6 @@ enum PreferencesPage: String, CaseIterable {
             catch {
                 try Task.checkCancellation()
                 guard session.token == id else { return }
-                self.error = "Editing was unavailable. Review the original transcript below. It wasn’t copied or inserted."
                 reviewRequired = true
             }
             try Task.checkCancellation()
@@ -574,6 +576,7 @@ enum PreferencesPage: String, CaseIterable {
         }
         let entry = Entry(text: result, model: modelTitle, seconds: Double(samples.count) / Double(PCM.rate))
         last = entry
+        recovery = reviewRequired ? ("Editing didn’t finish.", "Review the original transcript. Nothing was inserted or copied.") : nil
         if settings.retention > 0 {
             do { history = try store.keep([entry] + history, days: settings.retention) }
             catch { self.error = "Transcript ready, but history couldn’t be saved." }
@@ -581,7 +584,7 @@ enum PreferencesPage: String, CaseIterable {
         let delivered = !reviewRequired && deliver(entry)
         if !testing {
             let missedTarget = startedWithShortcut && settings.output.inserts && !delivered
-            let cue: Cue = reviewRequired || !error.isEmpty || missedTarget ? .failed : .complete
+            let cue: Cue = recovery != nil || !error.isEmpty || missedTarget ? .failed : .complete
             feedback.finish(cue, settings.sound, elapsed: Date().timeIntervalSince(stopped ?? .distantPast))
         }
         target = nil
@@ -600,12 +603,14 @@ enum PreferencesPage: String, CaseIterable {
         let copied = output.copies && writeClipboard(entry)
         let inserted = output.inserts && target?.insert(entry.text) == true
         if output.copies && !copied {
-            error = inserted ? "Inserted, but couldn’t copy." : "Couldn’t copy. Review your transcript."
+            recovery = (inserted ? "Text inserted, but copying failed." : "Copying failed.",
+                        "Use Copy to try again or select the transcript manually.")
             return false
         }
         if output.inserts && !inserted {
-            notice = copied ? "Copied. The original cursor wasn’t available." :
-                (startedWithShortcut ? "Couldn’t verify the original cursor. Copy the text below." : "Use the shortcut to insert directly.")
+            recovery = (copied ? "Copied to the Mac clipboard." : "Your text is ready to copy.",
+                        startedWithShortcut ? "Couldn’t verify insertion. Check the field before pasting." :
+                        "For direct insertion, start with the shortcut in a text field.")
             return false
         }
         notice = inserted ? (copied ? "Inserted and copied." : "Inserted at the cursor.") :
@@ -638,8 +643,76 @@ enum PreferencesPage: String, CaseIterable {
 }
 
 extension Controller {
+    // Render all guide states using only the ephemeral self-test controller.
+    // This never binds keys, contacts a provider or starts an input device.
+    func renderFixture(_ state: String) {
+        precondition(testing && shortcut.scope == .off)
+        session.cancel()
+        editing = false
+        testAccess(mic: .authorized, insertion: true)
+        settings = Settings()
+        settings.customShortcut = Shortcut.rightOption
+        settings.useCustomShortcut = true
+        settings.shortcutEnabled = true
+        scope = .global
+        tapCount = 0
+        tryingShortcut = false
+        busyID = nil
+        recovery = nil
+        notice = ""
+        error = ""
+        last = nil
+        page = .dictate
+        let demo = Entry(text: "Keep the second take and bring the drums in one bar later.", model: modelTitle, seconds: 8)
+        switch state {
+        case "Setup", "Incomplete":
+            testAccess(mic: .notDetermined, insertion: false)
+            scope = .local
+            if state == "Setup" { page = .setup }
+        case "Starting", "Listening", "Transcribing", "Editing":
+            let id = session.begin()!
+            if state != "Starting" { _ = session.transition(id, to: .listening) }
+            if state == "Transcribing" || state == "Editing" { _ = session.transition(id, to: .decoding) }
+            editing = state == "Editing"
+            seconds = 8
+            level = 0.77
+        case "Review", "Fallback", "Copied", "EditFailed":
+            last = demo
+            if state == "EditFailed" {
+                recovery = ("Editing didn’t finish.", "Review the original transcript. Nothing was inserted or copied.")
+            } else if state != "Review" {
+                startedWithShortcut = true
+                settings.output = state == "Copied" ? .both : .cursor
+                let board = NSPasteboard.withUniqueName()
+                testBoard = board
+                defer { board.releaseGlobally(); testBoard = nil }
+                let result = deliver(demo)
+                precondition(!result && recovery != nil)
+                precondition((board.string(forType: .string) == demo.text) == (state == "Copied"))
+            }
+        case "Test":
+            tryingShortcut = true
+            tapCount = 2
+        case "History":
+            history = [demo, Entry(text: "Confirm the rehearsal for Thursday.", model: modelTitle, seconds: 4)]
+            page = .history
+        case "Models", "Cloud", "Download":
+            page = .models
+            if state == "Cloud" { settings.provider = .openAI }
+            if state == "Download" { busyID = catalog.models.last?.id; progress = 0.37 }
+        case "Dictionary": page = .dictionary
+        case "Prompts": page = .prompts
+        case "Shortcut", "Indicator", "Sounds", "Privacy":
+            page = .settings
+            preferences = PreferencesPage(rawValue: state)!
+            if state == "Shortcut" { scope = .local }
+        case "Ready": break
+        default: preconditionFailure("Missing render fixture")
+        }
+    }
+
     func testAccess(mic: AVAuthorizationStatus, insertion: Bool) {
-        precondition(testing)
+        precondition(testing && feedback.loaded)
         micAccess = mic
         insertionAllowed = insertion
     }
@@ -675,10 +748,21 @@ extension Controller {
         guard deliver(another), board.string(forType: .string) == another.text, secondary == last else {
             throw Problem("System output and second clipboard are not independent.")
         }
+        update(\.output, Destination.review)
+        guard !deliver(last), recovery == nil, board.string(forType: .string) == another.text, secondary == last else {
+            throw Problem("Review should leave both clipboards alone.")
+        }
         update(\.output, Destination.cursor)
-        guard !deliver(last), board.string(forType: .string) == another.text else {
+        guard !deliver(last), recovery != nil, board.string(forType: .string) == another.text else {
             throw Problem("Missing cursor should return text for review.")
         }
+        recovery = nil
+        update(\.output, Destination.both)
+        guard !deliver(last), recovery != nil, board.string(forType: .string) == last.text, secondary == last else {
+            throw Problem("Insert and copy should keep the copy when insertion is unavailable.")
+        }
+        recovery = nil
+        print("PASS · five output choices with isolated clipboards and a missing insertion target")
         print(last.text)
         await engine.unload()
     }

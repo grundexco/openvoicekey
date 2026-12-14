@@ -116,6 +116,11 @@ import SwiftUI
         window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "OpenVoiceKey"
+        window.titlebarAppearsTransparent = true
+        window.backgroundColor = NSColor(name: nil) { appearance in
+            let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            return NSColor(dark ? OVKTheme(scheme: .dark).rail : OVKTheme(scheme: .light).rail)
+        }
         window.isReleasedWhenClosed = false
         window.contentMinSize = NSSize(width: 804, height: 592)
         window.contentView = NSHostingView(rootView: MainView(app: app))
@@ -157,6 +162,8 @@ import SwiftUI
         let bar = NSMenu()
         let main = bar.addItem(withTitle: "OpenVoiceKey", action: nil, keyEquivalent: "")
         let actions = NSMenu(title: "OpenVoiceKey")
+        actions.addItem(withTitle: "About OpenVoiceKey", action: #selector(about), keyEquivalent: "").target = self
+        actions.addItem(.separator())
         actions.addItem(withTitle: "Show Dictation", action: #selector(home), keyEquivalent: "1").target = self
         actions.addItem(withTitle: "Set Up Dictation…", action: #selector(setup), keyEquivalent: "").target = self
         actions.addItem(withTitle: "Shortcut & Output…", action: #selector(settings), keyEquivalent: ",").target = self
@@ -173,6 +180,12 @@ import SwiftUI
         }
         editing.submenu = edit
         NSApp.mainMenu = bar
+    }
+
+    @objc private func about() {
+        NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "OpenVoiceKey",
+            .applicationIcon: NSApp.applicationIconImage as Any,
+            .credits: NSAttributedString(string: "Type out loud.")])
     }
 
     @objc private func restoreIcon() { installItem() }
@@ -287,6 +300,12 @@ import SwiftUI
         guard app.settings.setupCompleted == true, app.page == .dictate else { throw Problem("Setup did not finish.") }
         menuNeedsUpdate(menu)
         guard menu.items.contains(where: { $0.title == "Start dictation" }) else { throw Problem("Missing menu action.") }
+        guard let iconURL = Bundle.main.url(forResource: "OpenVoiceKey", withExtension: "icns"),
+              let icon = NSImage(contentsOf: iconURL), icon.representations.count >= 10,
+              icon.representations.contains(where: { $0.pixelsWide == 1024 }) else {
+            throw Problem("Missing Mac icon representations.")
+        }
+        print("PASS · decoded all ten Mac icon representations")
         guard NSApp.activationPolicy() == .regular, NSApp.applicationIconImage != nil,
               status.isVisible, status.button?.image != nil, status.button?.isHidden == false else {
             throw Problem("Dock or status item configuration is missing.")
@@ -427,6 +446,33 @@ import SwiftUI
         menuNeedsUpdate(menu)
         guard app.secondary == nil, app.history.isEmpty, !app.store.fm.fileExists(atPath: app.store.file("history.json").path),
               !menu.items.contains(where: { $0.title == "Copy latest transcript" }) else { throw Problem("Couldn’t clear test history.") }
+        if CommandLine.arguments.contains("--render-states") {
+            let states = ["Ready", "Listening", "Transcribing", "Review", "Fallback", "Test", "Setup",
+                          "Models", "Cloud", "History", "Starting", "Incomplete", "Copied", "Download",
+                          "Editing", "EditFailed", "Dictionary", "Prompts", "Shortcut", "Indicator", "Sounds", "Privacy"]
+            for dark in [true, false] {
+                window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                for compact in [false, true] {
+                    let size = compact ? NSSize(width: 804, height: 592) : NSSize(width: 912, height: 654)
+                    window.setContentSize(size)
+                    let prefix = (dark ? "Dark" : "Light") + (compact ? "-Min-" : "-Normal-")
+                    for state in states {
+                        app.renderFixture(state)
+                        try await capture(prefix + state)
+                        guard view.bounds.size == size else { throw Problem("Window size changed in " + state) }
+                        if state == "Listening", let content = badge.contentView {
+                            let size = RecordingBadge.size(for: app.settings.badge)
+                            badge.setContentSize(size)
+                            content.layoutSubtreeIfNeeded()
+                            guard let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { throw Problem("Missing badge.") }
+                            content.cacheDisplay(in: content.bounds, to: bitmap)
+                            try bitmap.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent(prefix + "Badge.png"))
+                        }
+                    }
+                }
+            }
+            print("PASS · 22 synthetic states at both window sizes in light and dark appearances")
+        }
     }
 }
 

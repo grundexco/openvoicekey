@@ -80,14 +80,8 @@ import Foundation
             precondition(badge.showsDragHandle == !pinnedTop.contains(anchor))
         }
         print("PASS · grip hidden on all top positions and visible after dragging")
-        let sounds = Cue.allCases.map { $0.samples }
-        precondition(Set(sounds.map(PCM.wave)).count == Cue.allCases.count)
-        for audio in sounds {
-            precondition(audio.count < PCM.rate / 3 && audio.first == 0 && audio.last == 0)
-            precondition(audio.allSatisfy { $0.isFinite && abs($0) < 1 })
-            precondition(audio.contains(where: { abs($0) > 0.08 }))
-        }
-        print("PASS · six unique bounded audio cues")
+        precondition(Set(Cue.allCases.map(\.filename)).count == 6)
+        precondition(SoundOptions().enabled && SoundOptions().processing)
         try preferences()
         print("PASS · retention, cleanup, dictionary, 100 session cycles, catalog, hashes, WAV & cloud fixtures")
     }

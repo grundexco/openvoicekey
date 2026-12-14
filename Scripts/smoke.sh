@@ -6,4 +6,4 @@ app=dist/OpenVoiceKey.app
 [[ -f .build/smoke/Models/ggml-base.en.bin ]] || bash Scripts/integration.sh
 trap 'rm -f .build/smoke/sample.wav' EXIT
 /usr/bin/say -o .build/smoke/sample.wav --file-format=WAVE --data-format=LEI16@16000 'The blue bird is sitting by the window.'
-"$app/Contents/MacOS/OpenVoiceKey" --self-test
+"$app/Contents/MacOS/OpenVoiceKey" --self-test "$@"

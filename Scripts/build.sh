@@ -5,10 +5,12 @@ source Scripts/compiler.sh
 version="$(cat VERSION)"
 app=dist/OpenVoiceKey.app
 resources="$app/Contents/Resources"
-mkdir -p "$app/Contents/MacOS" "$resources" .build/OpenVoiceKey.iconset
-compile Sources/Mac/{App,Capture,Controller,Desktop,Editing,Feedback,Indicator,Recorder,Secrets,Views,WindowSpelling}.swift -o .build/OpenVoiceKey
-swift Scripts/Icon.swift
-iconutil -c icns .build/OpenVoiceKey.iconset -o "$resources/OpenVoiceKey.icns"
+mkdir -p "$app/Contents/MacOS" "$resources"
+compile Sources/Mac/{App,Capture,Controller,Desktop,Editing,Feedback,Indicator,OVKTheme,Recorder,Secrets,Views,WindowSpelling}.swift -o .build/OpenVoiceKey
+cp Resources/OpenVoiceKey.icns "$resources/OpenVoiceKey.icns"
+mkdir -p "$resources/Sounds"
+cp Resources/Sounds/{Start,Stop,Processing,Done,Error,Cancel}.wav Resources/Sounds/CREDITS.md "$resources/Sounds/"
+cmp Resources/OpenVoiceKey.icns "$resources/OpenVoiceKey.icns"
 cp .build/OpenVoiceKey "$app/Contents/MacOS/.OpenVoiceKey.new"
 mv "$app/Contents/MacOS/.OpenVoiceKey.new" "$app/Contents/MacOS/OpenVoiceKey"
 cp Resources/models.json LICENSE .build/whisper-LICENSE.txt "$resources/"

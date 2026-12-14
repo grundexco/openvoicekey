@@ -3,6 +3,12 @@
 dist/
 .DS_Store
 *.wav
+!Resources/Sounds/Start.wav
+!Resources/Sounds/Stop.wav
+!Resources/Sounds/Processing.wav
+!Resources/Sounds/Done.wav
+!Resources/Sounds/Error.wav
+!Resources/Sounds/Cancel.wav
 *.m4a
 *.mp3
 *.log

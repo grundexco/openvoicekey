@@ -44,6 +44,7 @@ extension NSScreen {
 
 struct RecordingBadge: View {
     @ObservedObject var app: Controller
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var style: BadgeStyle { app.settings.badge.style }
     private var isNotch: Bool { app.settings.badge.position == .notch }
     private var recording: Bool { app.previewing || app.phase == .listening }
@@ -60,13 +61,15 @@ struct RecordingBadge: View {
                     Image(systemName: "line.3.horizontal").font(.system(size: 10)).opacity(0.55)
                 }
                 if recording {
-                    Circle().fill(app.previewing ? Color.cyan : .red).frame(width: 9, height: 9)
+                    Circle().fill(app.previewing ? OVKTheme.ivory : OVKTheme.amber).frame(width: 9, height: 9)
+                        .shadow(color: app.previewing ? .clear : OVKTheme.amber.opacity(0.45), radius: 3)
+                        .accessibilityHidden(true)
                     Text(app.previewing ? "Preview" : app.time).font(.system(size: 12, weight: .medium)).monospacedDigit()
                     if style != .minimal {
-                        TimelineView(.animation(minimumInterval: 0.08, paused: !app.previewing)) { context in
+                        TimelineView(.animation(minimumInterval: 0.08, paused: !app.previewing || reduceMotion)) { context in
                             let time = app.previewing ? context.date.timeIntervalSinceReferenceDate : app.seconds
-                            let level = app.previewing ? 0.5 + sin(time * 3) * 0.35 : app.level
-                            visual(time: time, level: level)
+                            let level = app.previewing ? (reduceMotion ? 0.58 : 0.5 + sin(time * 3) * 0.35) : app.level
+                            visual(time: reduceMotion ? 0 : time, level: level)
                         }
                     }
                 } else if app.idle {
@@ -81,20 +84,21 @@ struct RecordingBadge: View {
                     app.moveBadge(frame: window.frame, visible: screen.visibleFrame, display: screen.identifierNumber)
                 })
             if app.previewing {
-                Button("Done") { app.preview(false) }.font(.callout.bold()).buttonStyle(.plain).foregroundStyle(.cyan)
+                Button("Done") { app.preview(false) }.font(.callout.bold()).buttonStyle(.plain).foregroundStyle(OVKTheme.ivory)
             } else if !app.idle {
                 if app.phase == .listening {
                     Button { app.toggle() } label: {
-                        Image(systemName: "stop.circle.fill").font(.system(size: 23)).foregroundStyle(.red)
+                        Circle().fill(OVKTheme.amber).frame(width: 23, height: 23)
+                            .overlay(RoundedRectangle(cornerRadius: 2).fill(OVKTheme.charcoal).frame(width: 9, height: 9))
                     }.buttonStyle(.plain).help("Stop and transcribe").accessibilityLabel("Stop and transcribe")
                 }
                 Button { app.cancel() } label: {
-                    Image(systemName: "xmark.circle.fill").font(.system(size: 19)).foregroundStyle(.white.opacity(0.7))
+                    Image(systemName: "xmark").font(.system(size: 12, weight: .medium)).frame(width: 19, height: 20).contentShape(Rectangle())
                 }.buttonStyle(.plain).help("Discard dictation").accessibilityLabel("Discard dictation")
             }
-        }.foregroundStyle(.white).padding(.horizontal, 14)
+        }.foregroundStyle(OVKTheme(scheme: .dark).ink).padding(.horizontal, 14)
             .frame(width: rect.width, height: rect.height)
-            .background(.black, in: UnevenRoundedRectangle(topLeadingRadius: isNotch ? 0 : 22,
+            .background(Color(white: 0.032), in: UnevenRoundedRectangle(topLeadingRadius: isNotch ? 0 : 22,
                         bottomLeadingRadius: 22, bottomTrailingRadius: 22, topTrailingRadius: isNotch ? 0 : 22))
             .colorScheme(.dark)
     }
@@ -104,7 +108,7 @@ struct RecordingBadge: View {
             ForEach(0..<12, id: \.self) { n in
                 let wave = 0.45 + 0.55 * abs(sin(Double(n) * 0.77 + time * 7))
                 let height = style == .waveform ? 4 + 20 * wave * level : Double(n + 5)
-                Capsule().fill(style == .meter && level * 12 < Double(n + 1) ? Color.white.opacity(0.19) : .cyan)
+                Capsule().fill(style == .meter && level * 12 < Double(n + 1) ? Color.white.opacity(0.19) : (app.previewing ? OVKTheme.ivory : OVKTheme.amber))
                     .frame(width: 3, height: height)
             }
         }.frame(width: 60, height: 25).accessibilityHidden(true)
