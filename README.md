@@ -16,7 +16,7 @@ offline with Whisper or bring your own OpenAI or Google API key.
 ## Get started
 
 The Mac preview requires macOS 14 or later on Apple silicon.
-The download above is 0.4.0. This checkout and its synthetic screenshots are 0.12.0 (build 18), a local rehearsal for 1.0. See [known limitations and recovery](docs/RELEASE.md).
+The download above is 0.4.0. This checkout and its synthetic screenshots are 0.12.0 (build 19), a local rehearsal for 1.0. See [known limitations and recovery](docs/RELEASE.md).
 The ZIP is ad hoc signed and has no Apple notarization. macOS may prevent a
 downloaded build from opening. You can also build it locally with the steps below.
 

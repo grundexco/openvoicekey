@@ -1,7 +1,8 @@
 # Changelog
 
-## 0.12.0 · Build 18 · Unreleased Mac rehearsal
+## 0.12.0 · Build 19 · Unreleased Mac rehearsal
 
+- Require the receiving test app to verify every requested change of window, field, selection or caret. Report movement, focus, refusal and clipboard failures separately.
 - Check that a Stop without a focused window stays rejected. Wait for the disposable editor to confirm its own caret before testing fresh insertions.
 - Give the notch reveal and its controls a shared start time. Test the original animation being applied again while the panel is opening.
 - Guide first launch through microphone, model, output, hotkey and practice. Show a short review on upgrades that have working settings.

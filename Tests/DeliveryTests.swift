@@ -241,11 +241,26 @@ private let expected = "Before \(sample) after"
         defer { NotificationCenter.default.removeObserver(observer) }
         let deadline = Date().addingTimeInterval(45)
         var rounds = 0
+        // Refuse to acknowledge a requested move that AppKit did not apply.
+        // This distinguishes a faulty test setup from an unsafe delivery.
+        @MainActor func verify(_ valid: Bool, _ action: String) {
+            if !valid {
+                fputs("Receiver did not establish \(action) at case \(rounds). No acknowledgement.\n", stderr)
+                exit(12)
+            }
+        }
+        @MainActor func selected(_ editor: NSTextView, in owner: TestWindow, at offset: Int, length: Int = 0) -> Bool {
+            app.isActive && app.keyWindow === owner && owner.isKeyWindow && owner.firstResponder === editor &&
+                editor.selectedRange() == NSRange(location: offset, length: length)
+        }
         Timer.scheduledTimer(withTimeInterval:0.008,repeats:true) { _ in
             MainActor.assumeIsolated {
                 guard Date() < deadline else { exit(5) }
                 guard text.string == initial, alternate.string == initial, second.editor.string == initial,
-                      secure.stringValue.isEmpty, !window.receivedPaste, !second.receivedPaste else { exit(6) }
+                      secure.stringValue.isEmpty, !window.receivedPaste, !second.receivedPaste else {
+                    fputs("Unexpected text or Paste observed after test round \(rounds).\n", stderr)
+                    exit(6)
+                }
                 window.announceNativeCaret("native-caret-ready", contents: initial, offset: 0)
                 let board = window.testBoard!
                 let command = board.string(forType:.string) ?? ""
@@ -258,18 +273,29 @@ private let expected = "Before \(sample) after"
                     window.makeKeyAndOrderFront(nil)
                     window.makeFirstResponder(text)
                     text.setSelectedRange(NSRange(location:offset,length:0))
+                    verify(selected(text, in: window, at: offset), "initial caret")
                 } else {
+                    verify(selected(text, in: window, at: offset), "initial caret before move")
                     switch rounds % 5 {
-                    case 0: text.setSelectedRange(NSRange(location:offset+1,length:0))
-                    case 1: text.setSelectedRange(NSRange(location:offset,length:2))
+                    case 0:
+                        text.setSelectedRange(NSRange(location:offset+1,length:0))
+                        verify(selected(text, in: window, at: offset + 1), "moved caret")
+                    case 1:
+                        text.setSelectedRange(NSRange(location:offset,length:2))
+                        verify(selected(text, in: window, at: offset, length: 2), "selection")
                     case 2:
                         second.makeKeyAndOrderFront(nil)
                         second.makeFirstResponder(second.editor)
                         second.editor.setSelectedRange(NSRange(location:offset,length:0))
+                        verify(selected(second.editor, in: second, at: offset) && !window.isKeyWindow, "alternate window")
                     case 3:
                         window.makeFirstResponder(alternate)
                         alternate.setSelectedRange(NSRange(location:offset,length:0))
-                    default: window.makeFirstResponder(secure)
+                        verify(selected(alternate, in: window, at: offset), "alternate field")
+                    default:
+                        window.makeFirstResponder(secure)
+                        verify(window.isKeyWindow && secure.currentEditor() != nil &&
+                               window.firstResponder === secure.currentEditor(), "secure field")
                     }
                     rounds += 1
                 }
@@ -358,15 +384,23 @@ private let expected = "Before \(sample) after"
             for index in 0..<100 {
                 try await command("pin", at: index)
                 guard inFront(), let pinned = StopDestination.current(allowPaste: true, expectedPID: pid), pinned.pid == pid,
-                      let target = await pinned.resolve(), target.matches() else {
-                    throw Problem("Cannot pin unsafe fixture \(index).")
+                      let target = await pinned.resolve(), target.matches(), target.position?.offset == index / 5 else {
+                    throw Problem("Cannot pin the test caret at case \(index).")
                 }
                 try await command("move", at: index)
                 try await Task.sleep(for:.milliseconds(16))
-                guard inFront(), !target.matches(),
-                      target.insert(sample, fallback:true, board:board) == .blocked,
-                      board.string(forType:.string) == "ack-move" else {
-                    throw Problem("Destination not refused at \(index).")
+                try checkReceiver("verifying changed target at case \(index)")
+                let generation = board.changeCount
+                guard !target.matches() else {
+                    throw Problem("Stale target still matched at case \(index). No write attempted.")
+                }
+                let result = target.insert(sample, fallback:true, board:board)
+                guard result == .blocked else {
+                    throw Problem("Unsafe write outcome \(result) at case \(index).")
+                }
+                try checkReceiver("after refusal at case \(index)")
+                guard board.changeCount == generation, board.string(forType:.string) == "ack-move" else {
+                    throw Problem("Private board changed after a blocked result at case \(index).")
                 }
                 if index % 5 == 4, inFront(), InsertionTarget.current(expectedPID: pid) != nil {
                     throw Problem("Secure field was eligible at \(index).")

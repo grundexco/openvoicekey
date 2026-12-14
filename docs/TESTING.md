@@ -40,7 +40,7 @@ Only with existing Accessibility and event posting access, run the disposable in
 
     bash Scripts/test-delivery.sh
 
-The receiver confirms its own key window, editor and collapsed caret before each fresh delivery test. In the continuation case it withholds the first window until a Stop has been refused. The original Stop must remain refused after the editor opens. Confirm three new takes preserve adjacent text. A real deactivation ends the check without reactivating the receiver or retrying a write. Keep interrupted runs separate from successes.
+The receiver confirms its own key window, editor and collapsed caret before each fresh delivery test. In the continuation case it withholds the first window until a Stop has been refused. The original Stop must remain refused after the editor opens. Confirm three new takes preserve adjacent text. A real deactivation ends the check without reactivating the receiver or retrying a write. Keep interrupted runs separate from successes. The safety matrix also checks the test editor itself. A requested change of window, field, caret or selection must succeed before the receiver acknowledges it. Count only complete runs with all 100 refusals, no write and no clipboard change.
 
 ## Camera and desktop check
 
