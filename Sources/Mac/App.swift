@@ -49,10 +49,12 @@ import SwiftUI
                 Task {
                     do {
                         try await selfTest()
+                        await app.shutdown()
                         print("PASS · app entry, shortcut capture, three indicators, isolated clipboards, local recognizer, dictionary and history")
                         try? FileManager.default.removeItem(at: root)
                         exit(0)
                     } catch {
+                        await app.shutdown()
                         try? FileManager.default.removeItem(at: root)
                         fputs("Self-test failed: \(error.localizedDescription)\n", stderr)
                         exit(1)
@@ -132,6 +134,17 @@ import SwiftUI
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if window != nil { present() }
         return true
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let app else { return .terminateNow }
+        timer?.invalidate()
+        permissionTimer?.invalidate()
+        Task { @MainActor in
+            await app.shutdown()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {

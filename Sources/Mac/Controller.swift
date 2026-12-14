@@ -97,6 +97,18 @@ enum BadgeMessage: Equatable {
     private let testing: Bool
     private var testInput: CaptureBuffer?
     private var testBoard: NSPasteboard?
+    private var outputBoard: NSPasteboard? { testing ? testBoard : .general }
+    private var clipboardAtStop: Int?
+    private var shuttingDown = false
+
+    func shutdown() async {
+        shuttingDown = true
+        shortcut.disable()
+        candidate.disable()
+        cancelDownload()
+        cancel(silent: true)
+        await engine.shutdown()
+    }
     @Published var page = Page.dictate {
         didSet {
             if page != oldValue && tryingShortcut { setTryMode(false) }
@@ -412,7 +424,7 @@ enum BadgeMessage: Equatable {
             if next.provider != settings.provider || next.localID != settings.localID { spelling.clear() }
             if !testing && next.provider != settings.provider { hasCloudKey = Secrets.hasKey(next.provider) }
             settings = next
-            if changedRetention { prune() }
+            if changedRetention { prune(policyChanged: true) }
             if register && !next.shortcutEnabled { shortcut.disable() }
             if register {
                 scope = shortcut.scope
@@ -521,7 +533,10 @@ enum BadgeMessage: Equatable {
         }
     }
 
-    func prune() {
+    func prune(policyChanged: Bool = false) {
+        // In Off mode the most recent result lives only in memory. Only a
+        // deliberate policy change or clear should remove that recovery copy.
+        guard settings.retention > 0 || policyChanged else { return }
         do {
             history = try store.keep(history, days: settings.retention)
             if let previous = last, !history.contains(previous) { last = nil; recovery = nil; dismissMessage() }
@@ -541,11 +556,7 @@ enum BadgeMessage: Equatable {
 
     // Persistent clipboard writes are explicit. Compatibility paste has its own temporary transaction.
     private func writeClipboard(_ entry: Entry) -> Bool {
-        let board: NSPasteboard
-        if testing {
-            guard let testBoard else { return false }
-            board = testBoard
-        } else { board = .general }
+        guard let board = outputBoard else { return false }
         board.clearContents()
         return board.setString(entry.text, forType: .string)
     }
@@ -675,6 +686,7 @@ enum BadgeMessage: Equatable {
     }
 
     func toggle(fromShortcut: Bool = false) {
+        guard !shuttingDown else { return }
         switch phase {
         case .starting: cancel()
         case .listening: stop(fromShortcut: fromShortcut)
@@ -768,6 +780,7 @@ enum BadgeMessage: Equatable {
         if !testing { feedback.afterStop(settings.sound) }
         let externalStop = fromShortcut || (!testing && !NSApp.isActive)
         startedWithShortcut = startedWithShortcut || externalStop
+        clipboardAtStop = settings.output.copies ? outputBoard?.changeCount : nil
         // Never guess a new destination when the recording limit expires.
         if !automatic && startedWithShortcut && settings.output.inserts {
             if testing {
@@ -837,6 +850,7 @@ enum BadgeMessage: Equatable {
             catch { self.error = "Transcript ready, but history couldn’t be saved." }
         }
         let delivered = !reviewRequired && deliver(entry, to: destinationAtStop == nil ? nil : resolved)
+        clipboardAtStop = nil
         if !testing {
             let missedTarget = startedWithShortcut && settings.output.inserts && !delivered
             let cue: Cue = recovery != nil || !error.isEmpty || missedTarget ? .failed : .complete
@@ -896,6 +910,10 @@ enum BadgeMessage: Equatable {
             notice = "Saved to the second clipboard."
             return true
         }
+        if output.copies, let change = clipboardAtStop, outputBoard?.changeCount != change {
+            recovery = ("A newer copy is on the clipboard.", "Nothing was inserted. Use Copy when you’re ready.")
+            return false
+        }
         let copied = output.copies && writeClipboard(entry)
         lastCopySucceeded = copied
         var outcome = InsertionTarget.Outcome.blocked
@@ -944,6 +962,7 @@ enum BadgeMessage: Equatable {
         work?.cancel()
         watch?.cancel()
         mic.stop()
+        clipboardAtStop = nil
         clearDestination()
         if announce { play(.cancel) }
         notice = silent ? "" : "Dictation cancelled."
@@ -1241,7 +1260,41 @@ extension Controller {
         }
         print("PASS · Right Option through Whisper to Insert and copy with simulated false AX success")
         print("PASS · five output choices with isolated clipboards and a missing insertion target")
-        print(last.text)
+        // A user copy during recognition must beat automatic clipboard output.
+        let later = "User copy while transcribing"
+        var failures = [String]()
+        for mode in [Destination.both, .clipboard] {
+            update(\.output, mode)
+            let audio = CaptureBuffer(rate: speech.processingFormat.sampleRate)
+            audio.append(buffer)
+            testInput = audio
+            try tap()
+            try tap()
+            board.clearContents()
+            _ = board.setString(later, forType: .string)
+            await work?.value
+            if board.string(forType: .string) != later || self.last == nil || recovery == nil {
+                failures.append("newer clipboard lost in \(mode.rawValue)")
+            }
+        }
+        update(\.retention, 0)
+        update(\.output, Destination.secondary)
+        let audio = CaptureBuffer(rate: speech.processingFormat.sampleRate)
+        audio.append(buffer)
+        testInput = audio
+        try tap()
+        try tap()
+        await work?.value
+        let recent = self.last
+        prune()
+        if recent == nil || self.last != recent || secondary != recent || !history.isEmpty ||
+            FileManager.default.fileExists(atPath: store.file("history.json").path) {
+            failures.append("History Off maintenance lost in-memory recovery")
+        }
+        if !failures.isEmpty { throw Problem(failures.joined(separator: ", ")) }
+        update(\.retention, 7)
+        try await runTake(moved: false)
+        print("PASS · newer copies win during recognition and History Off preserves manual recovery")
         await engine.unload()
     }
 }

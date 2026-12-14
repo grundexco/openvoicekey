@@ -5,6 +5,14 @@ import Foundation
 actor LocalEngine {
     private var context: OpaquePointer?
     private var loaded = ""
+    private var closing = false
+
+    // Drain the actor before Metal tears down. A queued prewarm must never
+    // reopen the native context after the application's final unload.
+    func shutdown() {
+        closing = true
+        unload()
+    }
     private var idle: Task<Void, Never>?
 
     func unload() {
@@ -23,6 +31,7 @@ actor LocalEngine {
     }
 
     func prepare(model: SpeechModel, path: URL) throws {
+        guard !closing else { throw CancellationError() }
         defer { scheduleUnload() }
         try Task.checkCancellation()
         if context == nil || loaded != model.sha256 {
