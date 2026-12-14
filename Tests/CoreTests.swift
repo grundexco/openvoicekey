@@ -62,6 +62,62 @@ import Foundation
         precondition(firstText == "Done" && secondText == "Done")
         precondition((try? Cloud.result(response, status: 401, provider: .google)) == nil)
         precondition((try? Cloud.result(response, status: 429, provider: .openAI)) == nil)
+        try preferences()
         print("PASS · retention, cleanup, dictionary, 100 session cycles, catalog, hashes, WAV & cloud fixtures")
+    }
+
+    static func preferences() throws {
+        let legacy = Data(#"{"provider":"On device","localID":"base.en","cleanup":"Light","lexicon":"test","retention":7,"shortcutEnabled":true,"shortcut":2,"autoInsert":true,"autoCheck":false}"#.utf8)
+        var prefs = try JSONDecoder().decode(Settings.self, from: legacy)
+        precondition(prefs.output == .cursor && prefs.badge.position == .notch && prefs.shortcut == 2)
+        prefs.output = .secondary
+        prefs.prompt.hint = "City names"
+        prefs.localID = "tiny"
+        precondition(prefs.prompt.hint.isEmpty)
+        prefs.provider = .openAI
+        let prompt = PromptOptions(hint: "Proper nouns", smart: true, edit: true, instructions: "Use bullets")
+        prefs.prompt = prompt
+        prefs.provider = .google
+        precondition(prefs.prompt == PromptOptions())
+        let restored = try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(prefs))
+        precondition(restored.output == .secondary && !restored.output.inserts && !restored.output.copies)
+        precondition(Destination.both.inserts && Destination.both.copies)
+        precondition(Destination.clipboard.copies && !Destination.clipboard.inserts)
+        precondition(!Destination.review.copies && !Destination.review.inserts)
+        precondition(restored.modelPrompts?[Provider.openAI.apiModel] == prompt)
+        let audio = Data([1, 2])
+        let ai = try Cloud.request(.openAI, key: "fake", audio: audio, prompt: prompt)
+        let google = try Cloud.request(.google, key: "fake", audio: audio, prompt: prompt)
+        precondition(ai.httpBody!.range(of: Data("Proper nouns".utf8)) != nil)
+        precondition(ai.httpBody!.range(of: Data("Use bullets".utf8)) == nil)
+        let json = try JSONSerialization.jsonObject(with: google.httpBody!) as! [String:Any]
+        let config = json["generation_config"] as? [String:[String:String]]
+        precondition(config?["transcription_config"]?["mode"] == "smart")
+        for provider in [Provider.google, .openAI] {
+            let request = try Cloud.editRequest(provider, key: "test-key", text: "simple", prompt: prompt)
+            let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String:Any]
+            precondition(body["store"] as? Bool == false && body["input"] as? String == "simple")
+            precondition(body[provider == .openAI ? "instructions" : "system_instruction"] as? String == prompt.systemPrompt)
+            precondition(request.url?.host == (provider == .openAI ? "api.openai.com" : "generativelanguage.googleapis.com"))
+            precondition(!String(decoding: request.httpBody!, as: UTF8.self).contains("test-key"))
+            precondition((try? Cloud.editRequest(provider, key: "fake", text: "sample", prompt: PromptOptions())) == nil)
+        }
+        precondition((try? Cloud.editRequest(.local, key: "fake", text: "sample", prompt: prompt)) == nil)
+        let response = Data(#"{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"Finished."}]}]}"#.utf8)
+        let edited = try Cloud.editResult(response, status: 200, provider: .openAI)
+        precondition(edited == "Finished.")
+        let visible = CGRect(x: -1200, y: 55, width: 1200, height: 700)
+        let size = CGSize(width: 234, height: 45)
+        var badge = IndicatorOptions()
+        for position in BadgePosition.allCases {
+            badge.position = position
+            let point = badge.origin(size: size, visible: visible, safeTop: visible.maxY)
+            precondition(visible.contains(CGRect(origin: point, size: size)))
+            if position == .notch { precondition(point.y + size.height == visible.maxY) }
+        }
+        badge.place(CGRect(x: -950, y: 115, width: 234, height: 45), in: visible, display: 2)
+        let placed = badge.origin(size: size, visible: visible, safeTop: visible.maxY)
+        precondition(abs(placed.x + 950) < 0.01 && abs(placed.y - 115) < 0.01)
+        print("PASS · legacy preferences, per-model prompts, providers, destinations and indicator geometry")
     }
 }

@@ -89,6 +89,11 @@ struct Settings: Codable {
     var shortcutEnabled = false
     var shortcut = 0
     var autoInsert = false
+    var destination: Destination?
+    var indicator: IndicatorOptions?
+    var customShortcut: KeyChord?
+    var useCustomShortcut: Bool?
+    var modelPrompts: [String: PromptOptions]?
     var autoCheck = false
     var checked: Date?
 }

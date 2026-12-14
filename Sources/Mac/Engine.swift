@@ -41,7 +41,7 @@ actor LocalEngine {
         }
     }
 
-    func recognize(_ samples: [Float], model: SpeechModel, path: URL) throws -> String {
+    func recognize(_ samples: [Float], model: SpeechModel, path: URL, hint: String = "") throws -> String {
         try prepare(model: model, path: path)
         idle?.cancel()
         defer { scheduleUnload() }
@@ -62,8 +62,11 @@ actor LocalEngine {
         let language = model.id.contains(".en") ? "en" : "auto"
         let code = language.withCString { lang in
             params.language = lang
-            return samples.withUnsafeBufferPointer { pcm in
-                whisper_full(context, params, pcm.baseAddress, Int32(pcm.count))
+            return hint.withCString { contextHint in
+                params.initial_prompt = hint.isEmpty ? nil : contextHint
+                return samples.withUnsafeBufferPointer { pcm in
+                    whisper_full(context, params, pcm.baseAddress, Int32(pcm.count))
+                }
             }
         }
         try Task.checkCancellation()

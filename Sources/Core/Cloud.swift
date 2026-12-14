@@ -33,7 +33,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
 }
 
 enum Cloud {
-    static func request(_ provider: Provider, key: String, audio: Data) throws -> URLRequest {
+    static func request(_ provider: Provider, key: String, audio: Data, prompt: PromptOptions = PromptOptions()) throws -> URLRequest {
         guard provider != .local, !key.isEmpty, !key.contains(where: \.isWhitespace) else {
             throw Problem("Select a cloud provider and add a valid API key.")
         }
@@ -51,6 +51,12 @@ enum Cloud {
             line("--" + boundary)
             line("Content-Disposition: form-data; name=\"model\"")
             line(""); line(provider.apiModel)
+            let hint = prompt.hint.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !hint.isEmpty {
+                line("--" + boundary)
+                line("Content-Disposition: form-data; name=\"prompt\"")
+                line(""); line(hint)
+            }
             line("--" + boundary)
             line("Content-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"")
             line("Content-Type: audio/wav"); line("")
@@ -61,10 +67,14 @@ enum Cloud {
             request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
             request.setValue("2026-05-20", forHTTPHeaderField: "Api-Revision")
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONSerialization.data(withJSONObject: [
+            var body: [String: Any] = [
                 "model": provider.apiModel, "store": false,
                 "input": [["type": "audio", "mime_type": "audio/wav", "data": audio.base64EncodedString()]]
-            ])
+            ]
+            if prompt.smart {
+                body["generation_config"] = ["transcription_config": ["mode": "smart"]]
+            }
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
         return request
     }
@@ -89,8 +99,52 @@ enum Cloud {
         throw Problem("No complete transcript was returned.")
     }
 
-    static func transcribe(_ provider: Provider, key: String, samples: [Float]) async throws -> String {
-        let request = try request(provider, key: key, audio: PCM.wave(samples))
+    static func transcribe(_ provider: Provider, key: String, samples: [Float], prompt: PromptOptions = PromptOptions()) async throws -> String {
+        let request = try request(provider, key: key, audio: PCM.wave(samples), prompt: prompt)
+        let (data, status) = try await send(request)
+        return try result(data, status: status, provider: provider)
+    }
+
+    static func editRequest(_ provider: Provider, key: String, text: String, prompt: PromptOptions) throws -> URLRequest {
+        guard provider != .local, prompt.wantsEditing, !text.isEmpty,
+              !key.isEmpty, !key.contains(where: \.isWhitespace) else {
+            throw Problem("Choose a cloud provider and enter editing instructions.")
+        }
+        let openAI = provider == .openAI
+        let url = openAI ? "https://api.openai.com/v1/responses" : "https://generativelanguage.googleapis.com/v1beta/interactions"
+        var request = URLRequest(url: URL(string: url)!, timeoutInterval: 40)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if openAI { request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization") }
+        else { request.setValue(key, forHTTPHeaderField: "x-goog-api-key") }
+        var body: [String: Any] = ["model": provider.editor, "store": false, "input": text]
+        body[openAI ? "instructions" : "system_instruction"] = prompt.systemPrompt
+        if openAI { body["reasoning"] = ["effort": "minimal"] }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return request
+    }
+
+    static func editResult(_ data: Data, status: Int, provider: Provider) throws -> String {
+        guard provider != .local else { throw Problem("Invalid editing provider.") }
+        if provider == .google { return try result(data, status: status, provider: provider) }
+        guard (200...299).contains(status),
+              let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json["status"] as? String == "completed", let output = json["output"] as? [[String: Any]] else {
+            throw Problem("No complete edit returned.")
+        }
+        return output.filter { $0["type"] as? String == "message" }
+            .flatMap { $0["content"] as? [[String: Any]] ?? [] }
+            .filter { $0["type"] as? String == "output_text" }
+            .compactMap { $0["text"] as? String }.joined(separator: "\n")
+    }
+
+    static func edit(_ provider: Provider, key: String, text: String, prompt: PromptOptions) async throws -> String {
+        let request = try editRequest(provider, key: key, text: text, prompt: prompt)
+        let (data, status) = try await send(request)
+        return try editResult(data, status: status, provider: provider)
+    }
+
+    private static func send(_ request: URLRequest) async throws -> (Data, Int) {
         try Task.checkCancellation()
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
@@ -100,6 +154,6 @@ enum Cloud {
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
         let (data, response) = try await session.data(for: request, delegate: NoRedirect())
-        return try result(data, status: (response as? HTTPURLResponse)?.statusCode ?? 0, provider: provider)
+        return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
     }
 }
