@@ -69,8 +69,9 @@ struct KeyChord: Codable, Equatable {
     let code: UInt32
     let modifiers: UInt32
     let label: String
+    var modifierOnly: Bool { (54...63).contains(code) }
     var valid: Bool {
-        code < 128 && ![54,55,56,57,58,59,60,61,62,63].contains(code) &&
+        code < 128 && (!modifierOnly || modifiers == 0) &&
         modifiers & ~UInt32(0x1B00) == 0 && !label.isEmpty && label.count < 64
     }
 }

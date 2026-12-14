@@ -35,6 +35,8 @@ struct MainView: View {
     @State private var search = ""
     @State private var sample = "Um, ask maya to review the git hub issue."
     @State private var key = ""
+    @State private var recordingKey = false
+    @State private var tab = 0
     @State private var hasAccess = AXIsProcessTrusted()
 
     var body: some View {
@@ -67,6 +69,7 @@ struct MainView: View {
                         switch app.page {
                         case .dictate: dictate
                         case .models: models.disabled(!app.idle)
+                        case .prompts: prompts.disabled(!app.idle)
                         case .dictionary: dictionary.disabled(!app.idle)
                         case .history: history
                         case .settings: settings.disabled(!app.idle)
@@ -79,7 +82,13 @@ struct MainView: View {
             }.padding(.horizontal, 26).padding(.vertical, 22).frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(nsColor: .windowBackgroundColor))
         }.tint(blue).frame(minWidth: 800, minHeight: 560)
-        .onChange(of: app.page) { _, _ in key = ""; app.notice = "" }
+        .onChange(of: app.page) { _, next in
+            key = ""
+            if next != .settings { app.preview(false) }
+            if next != .dictate { app.notice = "" }
+        }
+        .onChange(of: tab) { _, next in if next != 1 { app.preview(false) } }
+        .sheet(isPresented: $recordingKey) { Recorder(app: app) }
         .onChange(of: app.settings.provider) { _, _ in key = ""; app.notice = "" }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             hasAccess = AXIsProcessTrusted()
@@ -139,7 +148,7 @@ struct MainView: View {
                         .frame(width: 4, height: 5 + a * b * (32 + app.level * 32))
                 }
             }.frame(height: 60).accessibilityHidden(true)
-            Text(!app.ready ? "Set up local dictation" : (app.idle ? "Type out loud" : "\(app.phase.rawValue) · \(app.time)"))
+            Text(!app.ready ? "Set up local dictation" : (app.idle ? "Type out loud" : "\(app.statusText) · \(app.time)"))
                 .font(.system(size: 23, weight: .semibold, design: .rounded)).monospacedDigit()
             Text(hint).multilineTextAlignment(.center).foregroundStyle(.secondary)
                 .frame(maxWidth: 420).fixedSize(horizontal: false, vertical: true)
@@ -158,6 +167,15 @@ struct MainView: View {
             .background(LinearGradient(colors: [blue.opacity(0.12), .cyan.opacity(0.035)], startPoint: .topLeading, endPoint: .bottomTrailing),
                         in: RoundedRectangle(cornerRadius: 18))
             .overlay(RoundedRectangle(cornerRadius: 18).stroke(blue.opacity(0.16)))
+        if let stored = app.secondary {
+            HStack {
+                Label("Second clipboard", systemImage: "doc.on.clipboard").font(.headline)
+                Text(stored.text).lineLimit(1).truncationMode(.tail).foregroundStyle(.secondary)
+                Spacer()
+                Button("Copy to Mac") { app.copy(stored) }
+                Button("Clear") { app.clearSecondary() }
+            }.card(12)
+        }
         if let last = app.last {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
@@ -176,11 +194,13 @@ struct MainView: View {
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
-                Button("Settings") { app.page = .settings }
+                Button("Settings") { tab = 0; app.page = .settings }
             }.card()
         }
         HStack {
             Label(app.settings.cleanup.rawValue + " cleanup", systemImage: "wand.and.stars")
+            Spacer()
+            Button(app.settings.output.rawValue) { tab = 0; app.page = .settings }.buttonStyle(.link)
             Spacer()
             Label(retentionText, systemImage: "clock")
         }.font(.callout).foregroundStyle(.secondary)
@@ -189,6 +209,7 @@ struct MainView: View {
     private var hint: String {
         if !app.ready { return "Download a free model once to dictate offline, or connect your own cloud account." }
         if app.phase == .listening { return "Listening for up to three minutes. Stop to finish or cancel to discard." }
+        if app.editing { return "Applying your formatting instructions…" }
         if app.phase == .decoding { return "Transcribing with " + app.modelTitle + "…" }
         if app.phase == .starting { return "Preparing your microphone…" }
         if app.settings.provider != .local { return "Audio will be sent to \(app.settings.provider.rawValue) using your API key." }
@@ -199,6 +220,11 @@ struct MainView: View {
         Picker("Provider", selection: app.binding(\.provider)) {
             ForEach(Provider.allCases, id: \.self) { provider in Text(provider.rawValue).tag(provider) }
         }.labelsHidden().pickerStyle(.segmented).controlSize(.large).disabled(app.busyID != nil)
+        HStack {
+            Label(app.modelTitle, systemImage: "waveform").font(.headline)
+            Spacer()
+            Button("Prompts and formatting…") { app.page = .prompts }
+        }
         if app.settings.provider == .local {
             Text("Free Whisper models · Download once from Hugging Face and use offline.").foregroundStyle(.secondary)
             ForEach(app.catalog.models) { model in
@@ -233,7 +259,7 @@ struct MainView: View {
             let provider = app.settings.provider
             VStack(alignment: .leading, spacing: 14) {
                 Label(provider.apiModel, systemImage: "cloud").font(.title3.bold())
-                Text("Each new recording goes to \(provider.rawValue) for transcription. Provider fees and data policies may apply. Your dictionary and history stay on this Mac.")
+                Text("Each new recording goes to \(provider.rawValue) for transcription. Provider fees and data policies may apply. Optional prompt editing sends the current transcript and instructions to the same provider. Saved history is never included.")
                     .fixedSize(horizontal: false, vertical: true)
                 SecureField("Enter a \(provider.rawValue) API key", text: $key).textFieldStyle(.roundedBorder)
                 HStack {
@@ -304,34 +330,142 @@ struct MainView: View {
         }
     }
 
-    @ViewBuilder private var settings: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Toggle("Enable global toggle shortcut", isOn: app.binding(\.shortcutEnabled)).font(.headline)
-            Picker("Shortcut", selection: app.binding(\.shortcut)) {
-                ForEach(Shortcut.labels.indices, id: \.self) { i in Text(Shortcut.labels[i]).tag(i) }
+    @ViewBuilder private var prompts: some View {
+        let provider = app.settings.provider
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(app.modelTitle).font(.headline)
+                Text("Preferences are saved for this model only.").foregroundStyle(.secondary)
             }
-            Text("Press once to start, then again to finish. If another app owns the shortcut, try a different one.")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Divider()
-            Toggle("Insert directly at the original cursor", isOn: app.binding(\.autoInsert)).font(.headline)
-            Text("For shortcut dictation only. If the field or cursor changes, copy the result manually. OpenVoiceKey never pastes over a selection.")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if app.settings.autoInsert && !hasAccess {
-                Button("Request Accessibility access…") {
-                    hasAccess = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-                }
-            }
-        }.card()
+            Spacer()
+            Button("Change model") { app.page = .models }
+        }
+        if provider == .google {
+            VStack(alignment: .leading, spacing: 9) {
+                Toggle("Smart transcription", isOn: app.binding(\.prompt.smart)).font(.headline)
+                Text("Google can remove filler words and follow spoken edits. Leave off to request verbatim transcription.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }.card()
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Recognition hints").font(.headline)
+                Text(provider == .local ? "Give Whisper a short example of names, spelling and punctuation to expect."
+                     : "Send context, vocabulary or punctuation examples with your audio to OpenAI.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                TextField("Example  ·  OpenVoiceKey, GitHub, macOS", text: app.binding(\.prompt.hint), axis: .vertical)
+                    .textFieldStyle(.roundedBorder).lineLimit(1...4)
+            }.card()
+        }
         VStack(alignment: .leading, spacing: 10) {
-            Text("Local history").font(.headline)
-            Picker("Keep text for", selection: app.binding(\.retention)) {
-                Text("Off").tag(0); Text("1 day").tag(1); Text("7 days").tag(7); Text("30 days").tag(30)
-            }.pickerStyle(.segmented)
-            Text("Shortening retention deletes older entries immediately. Off clears saved history and keeps only your latest result in memory until dismissed or you quit.")
-                .fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
-            Divider()
-            Label("No saved recordings, screen capture or analytics.", systemImage: "lock.shield")
+            Toggle("Edit with a system prompt", isOn: app.binding(\.prompt.edit)).font(.headline)
+            if provider == .local {
+                Text(Editing.available ? "Apple Intelligence edits the transcript on this Mac after your dictionary rules run."
+                     : "On-device editing requires macOS 26 with Apple Intelligence available. Your instructions can be saved. Audio and text stay local.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("After dictionary rules, send this transcript and prompt to \(provider.editor) using the same API key. This is a second request and may cost extra.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            TextEditor(text: app.binding(\.prompt.instructions)).scrollContentBackground(.hidden)
+                .frame(height: 74).padding(8).background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(alignment: .topLeading) {
+                    if app.settings.prompt.instructions.isEmpty {
+                        Text("Keep my wording, remove hesitations and use a new line for each list item.")
+                            .foregroundStyle(.tertiary).padding(12).allowsHitTesting(false)
+                    }
+                }
+            HStack {
+                Menu("Use an example") {
+                    Button("Light cleanup") { app.update(\.prompt.instructions, "Remove hesitations and repeated words. Keep my tone and wording. Fix punctuation.") }
+                    Button("Task list") { app.update(\.prompt.instructions, "Put each task on a separate bullet. Keep names, dates and technical spelling exactly as dictated.") }
+                    Button("Short email") { app.update(\.prompt.instructions, "Format this as a concise email with short paragraphs. Do not invent a greeting, signature or facts.") }
+                }.fixedSize()
+                Spacer()
+                Text(app.settings.prompt.wantsEditing ? "Editing enabled" : "No edit request")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }.card()
-        Button("Show local storage in Finder") { NSWorkspace.shared.open(app.store.root) }
+        Text("Prompts are stored locally with settings. Check edited text before sending it. Choose Review in Settings to see each result first.")
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private var settings: some View {
+        Picker("Settings group", selection: $tab) {
+            Text("Shortcut & output").tag(0)
+            Text("Recording indicator").tag(1)
+            Text("History & privacy").tag(2)
+        }.labelsHidden().pickerStyle(.segmented).controlSize(.large)
+        if tab == 0 {
+            VStack(alignment: .leading, spacing: 12) {
+                Toggle("Enable global toggle shortcut", isOn: app.binding(\.shortcutEnabled)).font(.headline)
+                HStack {
+                    Picker("Shortcut", selection: Binding(
+                        get: { app.settings.chosenShortcut == nil ? app.settings.shortcut : -1 },
+                        set: { app.selectShortcut($0) })) {
+                        ForEach(Shortcut.labels.indices, id: \.self) { i in Text(Shortcut.labels[i]).tag(i) }
+                        if let custom = app.settings.customShortcut { Text("Custom  ·  " + custom.label).tag(-1) }
+                    }
+                    Button("Record shortcut…") { recordingKey = true }
+                }
+                Text("Press once to start and again to finish. Record a single key or a combination. macOS may reserve certain keys.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if app.settings.chosenShortcut?.modifierOnly == true {
+                    Text("Tap and release within 0.6 seconds. Modifier taps require Accessibility or Input Monitoring. The Mac’s usual key actions still apply.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                } else if app.settings.chosenShortcut?.modifiers == 0 {
+                    Text("A single key will replace its normal action in every app while enabled.")
+                        .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                }
+            }.card()
+            VStack(alignment: .leading, spacing: 11) {
+                Label("After dictation", systemImage: "arrow.turn.down.right").font(.headline)
+                Picker("Send text to", selection: app.binding(\.output)) {
+                    ForEach(Destination.allCases, id: \.self) { choice in Text(choice.rawValue).tag(choice) }
+                }
+                Text(app.settings.output.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if app.settings.output.inserts || app.settings.output == .secondary || app.settings.chosenShortcut?.modifierOnly == true {
+                    Divider()
+                    Text("Direct insertion needs Accessibility access and an editable field with no selection. You can always copy the result manually.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if !hasAccess {
+                        Button("Request Accessibility access…") {
+                            hasAccess = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+                        }
+                    }
+                }
+            }.card()
+        } else if tab == 1 {
+            VStack(alignment: .leading, spacing: 15) {
+                Text("Recording indicator").font(.headline)
+                Picker("Position", selection: app.binding(\.badge.position)) {
+                    ForEach(BadgePosition.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                Picker("Style", selection: app.binding(\.badge.style)) {
+                    ForEach(BadgeStyle.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.segmented)
+                Divider()
+                HStack {
+                    Button(app.previewing ? "Hide preview" : "Show preview") { app.preview(!app.previewing) }
+                        .buttonStyle(.borderedProminent)
+                    Text("No microphone required.").foregroundStyle(.secondary)
+                }
+                Text("Drag the indicator by its timer or waveform to save a custom location. Below the notch uses the menu bar on displays without a notch.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }.card()
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Local history").font(.headline)
+                Picker("Keep text for", selection: app.binding(\.retention)) {
+                    Text("Off").tag(0); Text("1 day").tag(1); Text("7 days").tag(7); Text("30 days").tag(30)
+                }.pickerStyle(.segmented)
+                Text("Shortening retention deletes older entries immediately. Off clears saved history. The latest result and second clipboard can stay in memory until cleared, replaced or quit.")
+                    .fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
+                Divider()
+                Label("No saved recordings, screen capture or analytics.", systemImage: "lock.shield")
+                Text("System clipboard contents are managed by macOS and aren’t removed when history expires.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }.card()
+            Button("Show local storage in Finder") { NSWorkspace.shared.open(app.store.root) }
+        }
     }
 }

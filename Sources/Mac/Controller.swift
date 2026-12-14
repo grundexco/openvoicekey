@@ -3,11 +3,12 @@ import AVFoundation
 import SwiftUI
 
 enum Page: String, CaseIterable {
-    case dictate = "Dictate", models = "Models", dictionary = "Dictionary", history = "History", settings = "Settings"
+    case dictate = "Dictate", models = "Models", prompts = "Prompts", dictionary = "Dictionary", history = "History", settings = "Settings"
     var icon: String {
         switch self {
         case .dictate: return "waveform"
         case .models: return "square.stack.3d.up"
+        case .prompts: return "text.bubble"
         case .dictionary: return "character.book.closed"
         case .history: return "clock.arrow.circlepath"
         case .settings: return "gearshape"
@@ -27,10 +28,16 @@ enum Page: String, CaseIterable {
     private var start = Date()
     private var startedWithShortcut = false
     private let testing: Bool
+    private var testBoard: NSPasteboard?
     @Published var page = Page.dictate
     @Published private(set) var settings: Settings
     @Published private(set) var history: [Entry]
     @Published private(set) var last: Entry?
+    @Published private(set) var secondary: Entry?
+    @Published private(set) var previewing = false
+    @Published private(set) var editing = false
+    private var capturingKey = false
+    var statusText: String { editing ? "Editing" : session.phase.rawValue }
     @Published private(set) var catalog: Catalog
     @Published private(set) var session = Session()
     @Published private(set) var seconds: Double = 0
@@ -44,7 +51,7 @@ enum Page: String, CaseIterable {
     var idle: Bool { session.phase == .idle }
     var local: SpeechModel? { catalog.models.first { $0.id == settings.localID } }
     var modelTitle: String { settings.provider == .local ? local?.title ?? "Choose model" : settings.provider.apiModel }
-    var chord: String { Shortcut.labels[settings.shortcut] }
+    var chord: String { Shortcut.chord(for: settings)?.label ?? "Choose a shortcut" }
     var ready: Bool { settings.provider != .local || (local.map(installed) ?? false) }
     var phase: Phase { session.phase }
     var time: String { String(format: "%d:%02d", Int(seconds) / 60, Int(seconds) % 60) }
@@ -59,6 +66,10 @@ enum Page: String, CaseIterable {
         catalog = models
         if !models.models.contains(where: { $0.id == saved.localID }) { saved.localID = Settings().localID }
         if !Shortcut.labels.indices.contains(saved.shortcut) { saved.shortcut = 0; saved.shortcutEnabled = false }
+        if saved.useCustomShortcut == true && saved.customShortcut?.valid != true {
+            saved.useCustomShortcut = false
+            saved.shortcutEnabled = false
+        }
         if ![0,1,7,30].contains(saved.retention) { saved.retention = 0 }
         settings = saved
         let entries = try store.load([Entry].self, "history.json") ?? []
@@ -84,23 +95,84 @@ enum Page: String, CaseIterable {
         guard idle else { return }
         var next = settings
         next[keyPath: key] = value
+        save(next)
+    }
+
+    private func save(_ next: Settings) {
+        let changed = settings.shortcutEnabled != next.shortcutEnabled || Shortcut.chord(for: settings) != Shortcut.chord(for: next)
+        let register = changed && !testing && !capturingKey
+        if register && next.shortcutEnabled {
+            do { try shortcut.register(Shortcut.chord(for: next)) }
+            catch {
+                self.error = error.localizedDescription
+                applyShortcut()
+                return
+            }
+        }
         do {
             try store.save(next, "settings.json")
-            let changedShortcut = settings.shortcut != next.shortcut || settings.shortcutEnabled != next.shortcutEnabled
             let changedRetention = settings.retention != next.retention
             let checkNow = !settings.autoCheck && next.autoCheck
             settings = next
             if changedRetention { prune() }
-            if changedShortcut && !testing { applyShortcut() }
+            if register && !next.shortcutEnabled { shortcut.disable() }
             if checkNow && !testing { refresh() }
-        } catch { self.error = "Couldn’t save settings. Check your available disk space." }
+        } catch {
+            if register { applyShortcut() }
+            self.error = "Couldn’t save settings. Check your available disk space."
+        }
         onChange?()
+    }
+
+    func recordKey() {
+        guard idle else { return }
+        capturingKey = true
+        shortcut.disable()
+    }
+
+    func finishKey(_ candidate: KeyChord?) {
+        guard capturingKey else { return }
+        capturingKey = false
+        if let candidate, candidate.valid {
+            var next = settings
+            next.customShortcut = candidate
+            next.useCustomShortcut = true
+            if Shortcut.chord(for: next) != Shortcut.chord(for: settings) {
+                save(next)
+                return
+            }
+        }
+        if !testing { applyShortcut() }
+    }
+
+    func selectShortcut(_ index: Int) {
+        guard idle else { return }
+        var next = settings
+        if Shortcut.labels.indices.contains(index) {
+            next.useCustomShortcut = false
+            next.shortcut = index
+        } else if settings.customShortcut != nil {
+            next.useCustomShortcut = true
+        }
+        save(next)
+    }
+
+    func preview(_ shown: Bool) {
+        guard idle, previewing != shown else { return }
+        previewing = shown
+        onChange?()
+    }
+
+    func moveBadge(frame: CGRect, visible: CGRect, display: UInt32?) {
+        var next = settings
+        next.badge.place(frame, in: visible, display: display)
+        save(next)
     }
 
     private func applyShortcut() {
         shortcut.disable()
         guard settings.shortcutEnabled else { return }
-        do { try shortcut.register(settings.shortcut) }
+        do { try shortcut.register(Shortcut.chord(for: settings)) }
         catch {
             settings.shortcutEnabled = false
             try? store.save(settings, "settings.json")
@@ -118,6 +190,7 @@ enum Page: String, CaseIterable {
         do {
             history = try store.keep(history, days: settings.retention)
             if let previous = last, !history.contains(previous) { last = nil }
+            if let saved = secondary, !history.contains(saved) { secondary = nil }
         } catch { self.error = "Couldn’t expire old transcripts. Check the local storage folder." }
     }
 
@@ -125,16 +198,42 @@ enum Page: String, CaseIterable {
         do {
             history = try store.keep(id == nil ? [] : history.filter { $0.id != id }, days: settings.retention)
             if id == nil || last?.id == id { last = nil }
+            if id == nil || secondary?.id == id { secondary = nil }
             notice = id == nil ? "History cleared." : "Transcript deleted."
         } catch { self.error = "Couldn’t delete that history." }
         onChange?()
     }
 
-    func copy(_ entry: Entry) {
-        guard !testing else { return }
-        let board = NSPasteboard.general
+    // Only the explicit system clipboard output and a deliberate Copy can call this.
+    private func writeClipboard(_ entry: Entry) -> Bool {
+        let board: NSPasteboard
+        if testing {
+            guard let testBoard else { return false }
+            board = testBoard
+        } else { board = .general }
         board.clearContents()
-        notice = board.setString(entry.text, forType: .string) ? "Copied to clipboard." : "Copy failed."
+        return board.setString(entry.text, forType: .string)
+    }
+
+    func copy(_ entry: Entry) {
+        notice = writeClipboard(entry) ? "Copied to clipboard." : "Copy failed."
+    }
+
+    func clearSecondary() {
+        secondary = nil
+        notice = "Second clipboard cleared."
+        onChange?()
+    }
+
+    func insertSecondary() {
+        guard let secondary, idle, !testing else { return }
+        if InsertionTarget.current()?.insert(secondary.text) == true {
+            notice = "Inserted from the second clipboard."
+        } else {
+            page = .dictate
+            error = "Couldn’t verify a writable cursor. Allow Accessibility access or copy the second clipboard manually."
+            showWindow?()
+        }
     }
 
     func manageKey(_ value: String?, provider: Provider) {
@@ -203,11 +302,12 @@ enum Page: String, CaseIterable {
         case .listening: stop()
         case .decoding: break
         case .idle:
-            guard !testing else { return }
+            guard !testing, !capturingKey else { return }
+            preview(false)
             guard ready else { page = .models; showWindow?(); return }
             guard let id = session.begin() else { return }
             startedWithShortcut = fromShortcut
-            target = fromShortcut && settings.autoInsert ? InsertionTarget.current() : nil
+            target = fromShortcut && settings.output.inserts ? InsertionTarget.current() : nil
             notice = ""
             error = ""
             seconds = 0
@@ -277,28 +377,64 @@ enum Page: String, CaseIterable {
         let raw: String
         if settings.provider == .local {
             guard let model = local else { throw Problem("Choose an installed model.") }
-            raw = try await engine.recognize(samples, model: model, path: store.models.appendingPathComponent(model.filename))
+            raw = try await engine.recognize(samples, model: model, path: store.models.appendingPathComponent(model.filename), hint: settings.prompt.hint)
         } else {
             let provider = settings.provider
-            raw = try await Cloud.transcribe(provider, key: Secrets.read(provider), samples: samples)
+            raw = try await Cloud.transcribe(provider, key: Secrets.read(provider), samples: samples, prompt: settings.prompt)
         }
         try Task.checkCancellation()
         guard session.token == id else { return }
-        let result = Words.apply(raw, mode: settings.cleanup, dictionary: settings.lexicon)
+        var result = Words.apply(raw, mode: settings.cleanup, dictionary: settings.lexicon)
         guard !result.isEmpty else { throw Problem("No speech detected. Try again closer to the microphone.") }
+        var reviewRequired = false
+        if settings.prompt.wantsEditing {
+            editing = true
+            onChange?()
+            do { result = try await Editing.run(result, settings: settings) }
+            catch {
+                try Task.checkCancellation()
+                guard session.token == id else { return }
+                self.error = "Editing was unavailable. Review the original transcript below. It wasn’t copied or inserted."
+                reviewRequired = true
+            }
+            try Task.checkCancellation()
+            guard session.token == id else { return }
+            editing = false
+        }
         let entry = Entry(text: result, model: modelTitle, seconds: Double(samples.count) / Double(PCM.rate))
         last = entry
         if settings.retention > 0 {
             do { history = try store.keep([entry] + history, days: settings.retention) }
             catch { self.error = "Transcript ready, but history couldn’t be saved." }
         }
-        let inserted = target?.insert(result) == true
+        let delivered = !reviewRequired && deliver(entry)
         target = nil
-        notice = inserted ? "Inserted at the cursor." :
-            (settings.autoInsert && startedWithShortcut ? "Couldn’t verify the original cursor. Copy the text below." : "Transcript ready.")
         _ = session.transition(id, to: .idle)
-        if !inserted && !testing { page = .dictate; showWindow?() }
+        if !delivered && !testing { page = .dictate; showWindow?() }
         onChange?()
+    }
+
+    private func deliver(_ entry: Entry) -> Bool {
+        let output = settings.output
+        if output == .secondary {
+            secondary = entry
+            notice = "Saved to the second clipboard."
+            return true
+        }
+        let copied = output.copies && writeClipboard(entry)
+        let inserted = output.inserts && target?.insert(entry.text) == true
+        if output.copies && !copied {
+            error = inserted ? "Inserted, but couldn’t copy." : "Couldn’t copy. Review your transcript."
+            return false
+        }
+        if output.inserts && !inserted {
+            notice = copied ? "Copied. The original cursor wasn’t available." :
+                (startedWithShortcut ? "Couldn’t verify the original cursor. Copy the text below." : "Use the shortcut to insert directly.")
+            return false
+        }
+        notice = inserted ? (copied ? "Inserted and copied." : "Inserted at the cursor.") :
+            (copied ? "Copied to the Mac clipboard." : "Transcript ready.")
+        return inserted || copied
     }
 
     private func fail(_ error: Error, _ id: UUID) {
@@ -310,6 +446,7 @@ enum Page: String, CaseIterable {
 
     func cancel() {
         session.cancel()
+        editing = false
         work?.cancel()
         watch?.cancel()
         mic.stop()
@@ -331,9 +468,24 @@ extension Controller {
         let stream = CaptureBuffer(rate: speech.processingFormat.sampleRate)
         stream.append(buffer)
         update(\.lexicon, "blue bird => Azure Bird")
+        let board = NSPasteboard.withUniqueName()
+        testBoard = board
+        defer { board.releaseGlobally(); testBoard = nil }
+        _ = board.setString("Keep this", forType: .string)
+        update(\.output, Destination.secondary)
         try await simulate(stream.finish())
-        guard idle, let last, last.text.contains("Azure Bird"), history == [last],
+        guard idle, let last, last.text.contains("Azure Bird"), history == [last], secondary == last,
               try store.load([Entry].self, "history.json") == history else { throw Problem("Transcript mismatch.") }
+        guard board.string(forType: .string) == "Keep this" else { throw Problem("Second clipboard replaced first.") }
+        update(\.output, Destination.clipboard)
+        let another = Entry(text: "Another result", model: "test", seconds: 2)
+        guard deliver(another), board.string(forType: .string) == another.text, secondary == last else {
+            throw Problem("System output and second clipboard are not independent.")
+        }
+        update(\.output, Destination.cursor)
+        guard !deliver(last), board.string(forType: .string) == another.text else {
+            throw Problem("Missing cursor should return text for review.")
+        }
         print(last.text)
         await engine.unload()
     }

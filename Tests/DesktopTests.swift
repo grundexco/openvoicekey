@@ -3,6 +3,30 @@ import Foundation
 
 @main struct DesktopTests {
     @MainActor static func main() throws {
+        let bare = Shortcut.capture(code: 0, flags: [], characters: "a")!
+        precondition(bare.modifiers == 0 && bare.label == "A")
+        let chord = Shortcut.capture(code: 2, flags: [.option, .control], characters: "d")!
+        var settings = Settings()
+        settings.shortcut = 3
+        precondition(Shortcut.chord(for: settings) == chord)
+        settings.customShortcut = bare
+        settings.useCustomShortcut = true
+        precondition(Shortcut.chord(for: settings) == bare)
+        precondition(Shortcut.capture(code: 54, flags: [.command], characters: nil) == nil)
+        precondition(Shortcut.capture(code: 122, flags: [.function], characters: nil)?.label == "F1")
+        precondition(Shortcut.capture(code: 49, flags: [.shift], characters: " ")?.label == "⇧ Space")
+        precondition(Shortcut.capture(code: 0, flags: [.function], characters: "a") == nil)
+        var taps = ModifierTap()
+        precondition(taps.receive(code: 61, flags: .option, count: 3, time: 0) == nil)
+        precondition(taps.receive(code: 61, flags: [], count: 3, time: 0.1)?.label == "Right Option")
+        precondition(taps.receive(code: 61, flags: .option, count: 3, time: 1) == nil)
+        precondition(taps.receive(code: 61, flags: [], count: 4, time: 1.1) == nil)
+        precondition(taps.receive(code: 63, flags: .function, count: 4, time: 2) == nil)
+        precondition(taps.receive(code: 63, flags: [], count: 4, time: 2.9) == nil)
+        precondition(taps.receive(code: 58, flags: .option, count: 4, time: 3) == nil)
+        precondition(taps.receive(code: 56, flags: [.shift, .option], count: 4, time: 3.1) == nil)
+        precondition(taps.receive(code: 58, flags: .shift, count: 4, time: 3.2) == nil)
+        precondition(taps.receive(code: 56, flags: [], count: 4, time: 3.3) == nil)
         let shortcut = Shortcut()
         var toggles = 0
         shortcut.action = { toggles += 1 }

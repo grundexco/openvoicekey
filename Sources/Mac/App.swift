@@ -1,41 +1,18 @@
 import AppKit
 import SwiftUI
 
-struct RecordingBadge: View {
-    @ObservedObject var app: Controller
-    var body: some View {
-        HStack(spacing: 12) {
-            if app.phase == .listening {
-                Circle().fill(.red).frame(width: 10, height: 10)
-                Text(app.time).monospacedDigit().fontWeight(.semibold)
-                HStack(spacing: 2) {
-                    ForEach(0..<8, id: \.self) { n in
-                        Capsule().fill(app.level * 8 > Double(n) ? Color.red : Color.secondary.opacity(0.2))
-                            .frame(width: 3, height: 6 + CGFloat(n) * 1.6)
-                    }
-                }
-                Button("Stop") { app.toggle() }.buttonStyle(.borderedProminent).tint(.red)
-            } else {
-                ProgressView().controlSize(.small)
-                Text(app.phase.rawValue).fontWeight(.medium)
-            }
-            Button { app.cancel() } label: { Image(systemName: "xmark.circle.fill") }
-                .buttonStyle(.plain).help("Discard dictation")
-        }.padding(12).frame(width: 238, height: 54)
-            .background(.regularMaterial, in: Capsule())
-            .overlay(Capsule().stroke(Color.primary.opacity(0.1)))
-    }
-}
-
 @MainActor final class Application: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     private var app: Controller!
     private var status: NSStatusItem!
     private var window: NSWindow!
     private var badge: NSPanel!
     private var timer: Timer?
+    private var activeScreen: NSScreen?
+    private var isSelfTest = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let testing = CommandLine.arguments.contains("--self-test")
+        isSelfTest = testing
         do {
             guard let manifest = Bundle.main.url(forResource: "models", withExtension: "json") else {
                 throw Problem("Missing model list. Rebuild OpenVoiceKey.")
@@ -54,7 +31,7 @@ struct RecordingBadge: View {
                 Task {
                     do {
                         try await selfTest()
-                        print("PASS · app entry, menu, screens, local recognizer, dictionary and history")
+                        print("PASS · app entry, shortcut capture, three indicators, isolated clipboards, local recognizer, dictionary and history")
                         try? FileManager.default.removeItem(at: root)
                         exit(0)
                     } catch {
@@ -65,6 +42,8 @@ struct RecordingBadge: View {
                 }
                 return
             }
+            NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
+                                                  name: NSApplication.didChangeScreenParametersNotification, object: nil)
             let center = NSWorkspace.shared.notificationCenter
             center.addObserver(self, selector: #selector(loseFocus), name: NSWorkspace.didActivateApplicationNotification, object: nil)
             center.addObserver(self, selector: #selector(sleeping), name: NSWorkspace.willSleepNotification, object: nil)
@@ -88,6 +67,9 @@ struct RecordingBadge: View {
         app.checkIfDue()
     }
 
+    func windowWillClose(_ notification: Notification) { app.preview(false) }
+
+    @objc private func screensChanged() { activeScreen = nil; sync() }
     @objc private func loseFocus() { app.loseTarget() }
     @objc private func sleeping() { if !app.idle { app.cancel() } }
     @objc private func waking() { maintenance() }
@@ -120,7 +102,7 @@ struct RecordingBadge: View {
         badge.backgroundColor = .clear
         badge.isOpaque = false
         badge.hidesOnDeactivate = false
-        badge.level = .floating
+        badge.level = .statusBar
         badge.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         badge.contentView = NSHostingView(rootView: RecordingBadge(app: app))
     }
@@ -152,13 +134,19 @@ struct RecordingBadge: View {
         func item(_ title: String, _ selector: Selector) {
             menu.addItem(withTitle: title, action: selector, keyEquivalent: "").target = self
         }
-        menu.addItem(withTitle: "\(app.phase.rawValue) · \(app.modelTitle)", action: nil, keyEquivalent: "")
+        menu.addItem(withTitle: "\(app.statusText) · \(app.modelTitle)", action: nil, keyEquivalent: "")
         if app.idle || app.phase == .listening {
             let name = app.idle ? (app.ready ? "Start dictation" : "Choose a model…") : "Stop and transcribe"
             item(name + (app.settings.shortcutEnabled ? "    " + app.chord : ""), #selector(toggle))
         }
         if !app.idle { item("Cancel dictation", #selector(cancel)) }
         if app.last != nil { item("Copy latest transcript", #selector(copyLatest)) }
+        if app.secondary != nil {
+            menu.addItem(.separator())
+            if app.idle { item("Insert second clipboard at cursor", #selector(insertSecondary)) }
+            item("Copy second clipboard to Mac", #selector(copySecondary))
+            item("Clear second clipboard", #selector(clearSecondary))
+        }
         menu.addItem(.separator())
         item("Open OpenVoiceKey", #selector(home))
         item("Models…", #selector(models))
@@ -173,16 +161,43 @@ struct RecordingBadge: View {
     @objc private func toggle() { app.toggle() }
     @objc private func cancel() { app.cancel() }
     @objc private func copyLatest() { if let last = app.last { app.copy(last) } }
+    @objc private func insertSecondary() { app.insertSecondary() }
+    @objc private func copySecondary() { if let entry = app.secondary { app.copy(entry) } }
+    @objc private func clearSecondary() { app.clearSecondary() }
     @objc private func quit() { NSApp.terminate(nil) }
 
     private func sync() {
         let symbol = app.phase == .listening ? "record.circle.fill" : (app.idle ? "waveform" : "ellipsis.circle")
         status.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "OpenVoiceKey")
         status.button?.contentTintColor = app.phase == .listening ? .systemRed : nil
-        status.button?.toolTip = "OpenVoiceKey · " + app.phase.rawValue
-        if app.idle { badge.orderOut(nil) }
-        else if let frame = NSScreen.main?.visibleFrame {
-            badge.setFrameOrigin(NSPoint(x: frame.midX - badge.frame.width / 2, y: frame.minY + 34))
+        status.button?.toolTip = "OpenVoiceKey · " + app.statusText
+        if app.idle && !app.previewing {
+            badge.orderOut(nil)
+            activeScreen = nil
+            return
+        }
+        let options = app.settings.badge
+        let customScreen = options.position == .custom ? NSScreen.screens.first { $0.identifierNumber == options.displayID } : nil
+        guard let screen = customScreen ?? activeScreen ?? NSScreen.main ?? NSScreen.screens.first else { return }
+        activeScreen = screen
+        let size = RecordingBadge.size(for: options)
+        let safeTop = screen.safeAreaInsets.top > 0 ? screen.frame.maxY - screen.safeAreaInsets.top : screen.visibleFrame.maxY
+        let point = options.origin(size: size, visible: screen.visibleFrame, safeTop: safeTop)
+        let frame = NSRect(origin: point, size: size).integral
+        if isSelfTest { badge.setFrame(frame, display: false); return }
+        let animate = !badge.isVisible && options.position == .notch && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if animate {
+            badge.setFrame(frame.offsetBy(dx: 0, dy: 15), display: false)
+            badge.alphaValue = 0
+            badge.orderFrontRegardless()
+            NSAnimationContext.runAnimationGroup { animation in
+                animation.duration = 0.18
+                badge.animator().setFrame(frame, display: true)
+                badge.animator().alphaValue = 1
+            }
+        } else {
+            badge.setFrame(frame, display: true)
+            badge.alphaValue = 1
             badge.orderFrontRegardless()
         }
     }
@@ -211,12 +226,37 @@ struct RecordingBadge: View {
             guard let png = bitmap.representation(using: .png, properties: [:]) else { throw Problem("Empty preview.") }
             try png.write(to: folder.appendingPathComponent(page.rawValue + ".png"), options: .atomic)
         }
+        app.preview(true)
+        for style in BadgeStyle.allCases {
+            app.update(\.badge.style, style)
+            try await Task.sleep(for: .milliseconds(95))
+            guard let content = badge.contentView, let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) else {
+                throw Problem("Recording preview did not render.")
+            }
+            content.cacheDisplay(in: content.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent(style.rawValue + ".png"))
+        }
+        app.moveBadge(frame: CGRect(x: 115, y: 75, width: 180, height: 46),
+                      visible: CGRect(x: 0, y: 0, width: 900, height: 700), display: 123)
+        guard app.settings.badge.position == .custom,
+              let persisted = try app.store.load(Settings.self, "settings.json"),
+              persisted.badge == app.settings.badge else { throw Problem("Indicator location failed to persist.") }
+        app.preview(false)
+        app.recordKey()
+        let receiver = KeyReceiver()
+        receiver.captured = { [weak self] in self?.app.finishKey($0) }
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.control, .shift], timestamp: 0,
+                                          windowNumber: 0, context: nil, characters: "k", charactersIgnoringModifiers: "k",
+                                          isARepeat: false, keyCode: 40) else { throw Problem("Missing test event.") }
+        receiver.keyDown(with: event)
+        guard app.chord == "⌃ ⇧ K", !app.settings.shortcutEnabled else { throw Problem("Shortcut capture failed.") }
         try await app.testRecognition(in: folder)
         menuNeedsUpdate(menu)
-        guard menu.items.contains(where: { $0.title == "Copy latest transcript" }) else { throw Problem("Missing copy action.") }
+        guard menu.items.contains(where: { $0.title == "Copy latest transcript" }),
+              menu.items.contains(where: { $0.title == "Insert second clipboard at cursor" }) else { throw Problem("Missing copy action.") }
         app.update(\.retention, 0)
         menuNeedsUpdate(menu)
-        guard app.history.isEmpty, !app.store.fm.fileExists(atPath: app.store.file("history.json").path),
+        guard app.secondary == nil, app.history.isEmpty, !app.store.fm.fileExists(atPath: app.store.file("history.json").path),
               !menu.items.contains(where: { $0.title == "Copy latest transcript" }) else { throw Problem("Couldn’t clear test history.") }
     }
 }
