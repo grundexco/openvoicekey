@@ -569,6 +569,33 @@ enum BadgeMessage: Equatable {
         notice = copied ? "Copied to the Mac clipboard." : "Copy failed. Select the text to copy it manually."
     }
 
+    // Enumerated fields only. Never concatenate notices, errors, prompt text,
+    // clipboard content, dictation history, device names or custom key labels.
+    var diagnosticSummary: String {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "development"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown"
+        let system = ProcessInfo.processInfo.operatingSystemVersion
+        let model = settings.provider == .local ? (local?.id ?? "unavailable") : settings.provider.apiModel
+        let timing = measuredRecognition > 0 ? "\(Int(measuredRecognition.rounded())) ms" : "unmeasured"
+        let category = !error.isEmpty ? "error" : recovery != nil ? "review" : "none"
+        return [
+            "OpenVoiceKey \(version) (\(build))",
+            "macOS \(system.majorVersion).\(system.minorVersion).\(system.patchVersion) · arm64",
+            "Model \(model) · local recognition \(timing)",
+            "Shortcut \(scope.rawValue) · insertion \(insertionAllowed ? "allowed" : "unavailable")",
+            "State \(phase.rawValue) · attention \(category)"
+        ].joined(separator:"\n")
+    }
+
+    func copyDiagnostics(_ preview: String) {
+        guard idle, preview == diagnosticSummary else {
+            notice = "Status changed. Preview the summary again before copying."
+            return
+        }
+        let item = Entry(text:preview,model:"diagnostics",seconds:0)
+        notice = writeClipboard(item) ? "Copied this summary. Nothing was sent." : "Copy failed. Select the summary manually."
+    }
+
     func clearSecondary() {
         secondary = nil
         notice = "Second clipboard cleared."
@@ -711,6 +738,7 @@ enum BadgeMessage: Equatable {
             listenForEscape(id)
             oneTimeNames = settings.provider == .local ? spelling.consume() : []
             stopped = nil
+            measuredRecognition = 0
             play(.down)
             startedWithShortcut = fromShortcut || (!testing && !NSApp.isActive)
             clearDestination()
@@ -812,7 +840,7 @@ enum BadgeMessage: Equatable {
             oneTimeNames = []
             let recognitionStart = ProcessInfo.processInfo.systemUptime
             raw = try await engine.recognize(samples, model: model, path: store.models.appendingPathComponent(model.filename), hint: hint)
-            if testing { measuredRecognition = (ProcessInfo.processInfo.systemUptime - recognitionStart) * 1000 }
+            measuredRecognition = (ProcessInfo.processInfo.systemUptime - recognitionStart) * 1000
         } else {
             let provider = settings.provider
             raw = try await Cloud.transcribe(provider, key: Secrets.read(provider), samples: samples, prompt: settings.prompt)
@@ -825,7 +853,10 @@ enum BadgeMessage: Equatable {
         if settings.prompt.wantsEditing {
             editing = true
             onChange?()
-            do { result = try await Editing.run(result, settings: settings) }
+            do {
+                if testing { throw Problem("Fixture editor unavailable.") }
+                result = try await Editing.run(result, settings: settings)
+            }
             catch {
                 try Task.checkCancellation()
                 guard session.token == id else { return }
@@ -1264,6 +1295,29 @@ extension Controller {
         }
         print("PASS · Right Option through Whisper to Insert and copy with simulated false AX success")
         print("PASS · five output choices with isolated clipboards and a missing insertion target")
+        let unchanged = board.changeCount
+        let originalField = editor.string
+        editor.setSelectedRange(NSRange(location:7,length:0))
+        update(\.prompt.instructions, "Fixture editing")
+        update(\.prompt.edit, true)
+        try await runTake(moved: false)
+        guard badgeMessage == .review, self.last?.text == last.text, recovery != nil, !editing,
+              editor.string == originalField, writes == 0, board.changeCount == unchanged else {
+            throw Problem("Failed edit did not preserve the unedited text.")
+        }
+        update(\.prompt, PromptOptions())
+        update(\.output, Destination.cursor)
+        let timedOut = CaptureBuffer(rate: speech.processingFormat.sampleRate)
+        timedOut.append(buffer)
+        testInput = timedOut
+        try tap()
+        stop(automatic:true)
+        await work?.value
+        guard badgeMessage == .copy, self.last?.text == last.text, recovery != nil,
+              writes == 0, board.changeCount == unchanged, editor.string == originalField else {
+            throw Problem("Automatic stop targeted a field.")
+        }
+        print("PASS · unavailable editor and automatic Stop preserve text for review without insertion")
         // A user copy during recognition must beat automatic clipboard output.
         let later = "User copy while transcribing"
         var failures = [String]()
@@ -1296,6 +1350,8 @@ extension Controller {
             failures.append("History Off maintenance lost in-memory recovery")
         }
         if !failures.isEmpty { throw Problem(failures.joined(separator: ", ")) }
+        clear(recent?.id)
+        guard secondary == nil, self.last == nil, recovery == nil else { throw Problem("Delete retained secondary text.") }
         update(\.retention, 7)
         try await runTake(moved: false)
         print("PASS · newer copies win during recognition and History Off preserves manual recovery")
@@ -1323,7 +1379,15 @@ extension Controller {
                       board.changeCount == originalChange else { throw Problem("Unsafe delivery lost recovery.") }
             }
         }
+        let summary = diagnosticSummary
+        guard !summary.contains("Recover"), !summary.contains("Azure Bird"), !summary.contains("User copy"),
+              !summary.contains("/Users/"), !summary.contains(store.root.path) else {
+            throw Problem("Diagnostics disclosed private content.")
+        }
+        copyDiagnostics(summary)
+        guard board.string(forType:.string) == summary else { throw Problem("Diagnostic preview did not match copy.") }
         print("PASS · 100 controller refusals retained recovery without writing or signalling success")
+        print("PASS · diagnostic allowlist and preview matched private test clipboard")
         await engine.unload()
     }
 }

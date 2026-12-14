@@ -4,9 +4,16 @@ cd "$(dirname "$0")/.."
 version="$(cat VERSION)"
 archive="OpenVoiceKey-$version-macos-arm64.zip"
 app="dist/OpenVoiceKey.app"
-bash Scripts/build.sh
+case "${1:-}" in
+  "") bash Scripts/build.sh ;;
+  --rehearsal|--distribution) bash Scripts/build.sh "$1" ;;
+  *) exit 2 ;;
+esac
 bash Scripts/smoke.sh
-ditto -c -k --norsrc --keepParent "$app" "dist/$archive"
+staging="$(mktemp -d "$PWD/.build/archive.XXXXXX")"
+ditto -c -k --norsrc --keepParent "$app" "$staging/$archive"
+mv "$staging/$archive" "dist/$archive"
+rmdir "$staging"
 (cd dist && shasum -a 256 "$archive" > "$archive.sha256")
 testdir="$(mktemp -d "$PWD/.build/package.XXXXXX")"
 mkdir -p "$testdir/dist" "$testdir/.build/smoke/Models"
@@ -22,6 +29,14 @@ retire_test_bundle() {
 }
 trap retire_test_bundle EXIT
 codesign --verify --strict "$unpacked"
+(cd dist && shasum -a 256 -c "$archive.sha256")
+diff -rq "$app/Contents" "$unpacked/Contents"
+[[ -z "${1:-}" ]] || bash Scripts/verify-signature.sh "$unpacked" "$1"
+[[ "$(plutil -extract CFBundleIdentifier raw "$unpacked/Contents/Info.plist")" == "io.github.grundexco.openvoicekey" ]]
+[[ "$(plutil -extract CFBundleShortVersionString raw "$unpacked/Contents/Info.plist")" == "$version" ]]
+cmp LICENSE "$unpacked/Contents/Resources/LICENSE"
+cmp .build/whisper-LICENSE.txt "$unpacked/Contents/Resources/whisper-LICENSE.txt"
+cmp Resources/models.json "$unpacked/Contents/Resources/models.json"
 cmp Resources/OpenVoiceKey.icns "$unpacked/Contents/Resources/OpenVoiceKey.icns"
 for asset in Resources/Sounds/{,Glass-,Ceramic-}{Start,Stop,Processing,Done,Error,Cancel}.wav; do
   cmp "$asset" "$unpacked/Contents/$asset"

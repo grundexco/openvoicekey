@@ -56,6 +56,7 @@ struct MainView: View {
     @ObservedObject var app: Controller
     @Environment(\.colorScheme) private var scheme
     @State private var deletingAll = false
+    @State private var diagnosticPreview: String?
     @State private var deletingModel: SpeechModel?
     @State private var search = ""
     @State private var sample = "Um, ask maya to review the git hub issue."
@@ -1026,7 +1027,22 @@ struct MainView: View {
                 Text("System clipboard contents are managed by macOS and aren’t removed when history expires.")
                     .foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
             }.card()
-            Button("Show local storage in Finder") { NSWorkspace.shared.open(app.store.root) }
+            HStack {
+                Button("Show local storage in Finder") { NSWorkspace.shared.open(app.store.root) }
+                Button("Preview support summary…") { diagnosticPreview = app.diagnosticSummary }
+            }
+            if let preview = diagnosticPreview {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Review before copying").font(.headline)
+                    Text(preview).font(.callout.monospaced()).textSelection(.enabled)
+                    Text("No recordings, transcripts, paths or credentials. Nothing is sent automatically.")
+                        .foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("Copy summary") { app.copyDiagnostics(preview); diagnosticPreview = nil }
+                        Button("Dismiss") { diagnosticPreview = nil }
+                    }
+                }.card()
+            }
         }
     }
 }

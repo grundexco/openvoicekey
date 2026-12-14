@@ -23,5 +23,10 @@ jobs:
           cmake --version
       - name: Run core and simulated desktop tests
         run: bash Scripts/test.sh
-      - name: Build and verify the application
-        run: bash Scripts/build.sh
+      - name: Check the fault detector and deterministic logic suites
+        run: |
+          bash Scripts/stress.sh negative
+          bash Scripts/stress.sh pilot
+          bash Scripts/stress.sh full
+      - name: Verify a hardened local rehearsal
+        run: bash Scripts/build.sh --rehearsal

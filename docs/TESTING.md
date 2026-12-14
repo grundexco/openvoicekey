@@ -1,0 +1,60 @@
+# Release validation guide
+
+Use test-owned data only. Keep logs, audio, API keys, screenshots of personal work and real editor content out of Git. Use a new local macOS account on a test Mac for external integration. Before recording, describe the microphone indicator, retention choice and destination. No live cloud calls are needed.
+
+## Reproducible checks
+
+Build from a clean tree on Apple silicon. Record Git SHA, build number, machine, OS, SDK, dependencies, version, archive SHA-256 and model checksum. Rebuild before testing. Use one compiler job at a time.
+
+    bash Scripts/test.sh
+    bash Scripts/stress.sh negative
+    bash Scripts/stress.sh pilot
+    bash Scripts/stress.sh full
+    OVK_RUN=second bash Scripts/stress.sh full
+    bash Scripts/integration.sh
+    bash Scripts/test-upgrade.sh
+    bash Scripts/package.sh --rehearsal
+    bash Scripts/smoke.sh --check-window --check-panel
+    bash Scripts/smoke.sh --render-states
+    bash Scripts/qualify.sh --offline
+
+See [logic coverage](../Tests/Stress.md) and [speech scoring](../Tests/Scoring.md). The engine fixture uses a separate Base English download. The upgrade fixture compiles the public 0.4.0 profile code against generated data, verifies the real fixture model before and after rollback, and never opens an old app. A blocked or unavailable test, including exit 77, is a skip.
+
+The offline switch runs only the app under a process-local deny rule for outbound IP using the macOS sandbox utility. If unavailable, record the missing offline evidence. Verify physically disconnected use separately. The synthetic benchmark uses a visible, nonactivating test panel and an injected NSTextView writer. It measures a flushed view plus a frame allowance. It does not measure a third-party editor. Record cold and warm p50, p95 and worst case, recognition and insertion, CPU and post-unload memory. Inspect growth after warmup. Run an instrumented profiler if the post-unload trajectory continues climbing.
+
+Only with existing Accessibility and event posting access, run the disposable integration suite from a GUI session using the following command. It briefly takes focus. It never uses the general clipboard.
+
+    bash Scripts/test-delivery.sh
+
+## Physical editor matrix
+
+Use both macOS 14 on an older supported Apple silicon Mac and current macOS on the reference Mac. Identify each machine by model family only. Keep the following sheet per OS. Count every first attempt, including safe fallback. A failure remains in the denominator even if a retry works. Repeat the matrix on the final signed archive.
+
+| Application | Disposable field | Attempts per run |
+| --- | --- | ---: |
+| TextEdit | Plain-text document | 40 |
+| Apple Notes | Empty local note, syncing disabled | 40 |
+| Safari | Local textarea | 40 |
+| Chromium | Local contenteditable rich editor | 40 |
+| VS Code | Untitled local text buffer, no extensions | 40 |
+| Firefox | Same local web fixtures, short and long | Separate |
+| Codex | Empty disposable composer, never submit | Separate |
+
+For each of the first five destinations, cross five routes, two lengths, two contents and two outputs. The routes are stable focus, switching to the target just before Stop, returning to the target within 100 ms of Stop, two windows in one process and delayed browser focus or native field activation. Lengths are 20 and 1,214 characters. Content is ASCII or Unicode including accents and emoji. Outputs are Insert at cursor and Insert and copy. Use a known-text fixture to isolate delivery from recognition. Compare against the exact received transcript when testing speech separately. Start at a marked caret with text before and after. After delivery, leave and refocus the editor. Verify exactly one surviving insertion and unchanged adjacent text. Remove only the synthetic text. Never press Return in a composer.
+
+Classify each first attempt as persisted exactly once, recoverable fallback, duplicate, wrong target, lost result or other failure. A sent Paste, a successful AX status and an unchanged clipboard cannot establish persistence. Require at least 39/40 in every named target, 198/200 overall, and no safety violations. Record Firefox and Codex separately. The fixture WebKit view is not Safari, Firefox or Chromium.
+
+Test 100 negatives separately. Cover 10 offsets in each of these 10 situations: selection, password field, read-only field, changed caret, another window, another field, switch away and back after Stop, missing access, expired focus retry and ambiguous direct-write response. A refused command must offer recovery. A timed-out write must never be retried automatically. Require zero unsafe writes, duplicates, false success or lost results. For an ambiguous write check the field before manual paste.
+
+## Device and usability gates
+
+- Per test machine use 40 right Option taps, 30 left Option taps and 30 configured chords. Require 99/100 detections. Try 25 typing, 25 clicking, 25 mixed modifiers and 25 held or repeat gestures. Require 0/100 false starts. Verify press and release, conflict rollback, microphone-off key testing, double Escape, sleep, wake, revoked access and reconnection.
+- Verify microphone refusal and restoration, disconnected input, Bluetooth switch and loss, no input, low disk, cancelled model installation and offline relaunch. Compare a built-in mic and another input. Listen on speakers and headphones. Score intelligibility, cue harshness and recording state separately.
+- Use the keyboard alone and VoiceOver. Check labels, Tab order, focus and dismissal across Setup, Dictate, recovery, settings, menus and close/reopen. Try both appearances, higher contrast, Reduce Motion, Reduce Transparency, a crowded menu, a second screen, desktop spaces and a side Dock. Test all menu icons, indicator layouts and sound profiles.
+- Use all five outputs. Verify no automatic paste after an unverified destination, unavailable editing, a cancelled take or timeout. Copy something else during recognition and temporary Paste. The newer copy must win. Verify local deletion, expiry, History Off, the second clipboard, denial and removal of a disposable credential. Confirm zero recording files, analytics or background screen access. Test only mocked providers until the owner separately approves real calls.
+
+## First-run and seven-day beta
+
+Recruit ten consenting volunteers only after trusted install is verified and the owner approves outreach. Do not include the developer in the ten. Use a fresh account with normal Gatekeeper. Give every participant the same download and the task “Install the app and dictate a short sentence into an empty document. Show how you would recover your words if the insertion failed.” Offer no setup coaching. Stop at five minutes. Record download time separately and include it in elapsed time. Record whether the person understood the destination and privacy choices. Require 9/10 completed first dictations in five minutes.
+
+For one week allow voluntary use with no reminders or automatic analytics. At the end ask participants to tally distinct days used and whether they recovered failed results. Require 7/10 using it on three or more days. Opt-in counts only. Record aggregate device types, voluntary use, physical shortcut outcomes, recovery, microphone quality and sound ratings separately. No dictated text, recordings, personal identifiers, secrets or clipboard contents. Missing responses stay unverified. Repeat the speech rubric with consensual real speech before making user-accuracy claims.

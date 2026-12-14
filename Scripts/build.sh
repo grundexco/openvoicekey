@@ -1,14 +1,28 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source Scripts/compiler.sh
 version="$(cat VERSION)"
 app=dist/OpenVoiceKey.app
+identity="${OPENVOICEKEY_SIGN_IDENTITY:--}"
+signing=()
 case "${1:-}" in
   "") ;;
   --development) app=dist/Development/OpenVoiceKey.app ;;
-  *) echo "Usage: bash Scripts/build.sh [--development]" >&2; exit 2 ;;
+  --rehearsal)
+    identity=-
+    signing=(--options runtime --entitlements Resources/Distribution.entitlements)
+    ;;
+  --distribution)
+    [[ "$identity" == "Developer ID Application: "* && "${OPENVOICEKEY_TEAM_ID:-}" =~ ^[A-Z0-9]{10}$ &&
+       "$identity" == *"($OPENVOICEKEY_TEAM_ID)" ]] || {
+      echo "Distribution requires an explicit Developer ID Application identity and matching team ID." >&2
+      exit 2
+    }
+    signing=(--options runtime --timestamp --entitlements Resources/Distribution.entitlements)
+    ;;
+  *) echo "Usage: bash Scripts/build.sh [--development|--rehearsal|--distribution]" >&2; exit 2 ;;
 esac
+source Scripts/compiler.sh
 resources="$app/Contents/Resources"
 mkdir -p "$app/Contents/MacOS" "$resources"
 compile Sources/Mac/{App,Capture,Controller,Desktop,Editing,Feedback,Indicator,OVKTheme,Recorder,Secrets,Views,WindowSpelling}.swift -o .build/OpenVoiceKey
@@ -28,6 +42,11 @@ fi
 plutil -lint "$app/Contents/Info.plist"
 # Set this only for a deliberately selected, existing signing identity.
 # Ad hoc signing is tied to a single binary and may lose privacy grants.
-codesign --force --sign "${OPENVOICEKEY_SIGN_IDENTITY:--}" "$app"
+if (( ${#signing[@]} )); then
+  codesign --force --sign "$identity" "${signing[@]}" "$app"
+  bash Scripts/verify-signature.sh "$app" "$1"
+else
+  codesign --force --sign "$identity" "$app"
+fi
 codesign --verify --strict --verbose "$app"
 echo "Built $app · $version"
