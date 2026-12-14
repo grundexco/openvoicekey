@@ -4,3 +4,5 @@ cd "$(dirname "$0")/.."
 mkdir -p .build
 swiftc -swift-version 5 -parse-as-library Sources/Core/*.swift Tests/CoreTests.swift -o .build/core-tests
 .build/core-tests
+swiftc -swift-version 5 -parse-as-library Sources/Core/*.swift Sources/Mac/{Capture,Desktop}.swift Tests/DesktopTests.swift -o .build/desktop-tests
+.build/desktop-tests
