@@ -156,6 +156,16 @@ import Foundation
                 }
             }
         }
+        options.position = .custom
+        for (x, y) in [(0.33, 0.37), (0.5, 0.5), (1, 1), (0, 0)] {
+            options.x = x
+            options.y = y
+            let floating = layout(nil)
+            precondition(floating.controls == CGSize(width: 190, height: 46))
+            precondition(layout(nil, true).controls == CGSize(width: 250, height: 46))
+            precondition(visible.contains(floating.frame))
+            precondition(floating.frame.origin == floating.frame.integral.origin)
+        }
         options.position = .notch
         for alignment in [NotchAlignment.left, .right] {
             options.alignment = alignment

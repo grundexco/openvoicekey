@@ -79,7 +79,11 @@ struct IndicatorOptions: Codable, Equatable {
         guard position == .notch else {
             let size = CGSize(width: compact ? 190 : 250, height: 46)
             let point = origin(size: size, visible: visible, safeTop: safeTop)
-            return IndicatorLayout(frame: CGRect(origin: point, size: size).integral, overlap: 0)
+            // Align the origin only. Rounding the entire rectangle outwards
+            // grows a custom indicator by a point at fractional positions.
+            let aligned = CGPoint(x: max(visible.minX, min(visible.maxX - size.width, point.x.rounded())),
+                                  y: max(visible.minY, min(visible.maxY - size.height, point.y.rounded())))
+            return IndicatorLayout(frame: CGRect(origin: aligned, size: size), overlap: 0)
         }
         // Never paint into either of the menu regions. With incomplete screen
         // geometry (or on a flat display) stay entirely below the menu bar.

@@ -2,6 +2,7 @@
 
 ## 0.13.0 · Build 20 · Unreleased Mac rehearsal
 
+- Keep the floating indicator at its original size when its saved position falls between points.
 - Give Compact 2 more points of space above and below the controls while keeping the notch width and Stop button size unchanged.
 - Compare offline models by download size and use case in Setup and Models. Keep native menu navigation for input and destination choices.
 - Display a dedicated hotkey test banner at the notch, including when the normal indicator is elsewhere.
