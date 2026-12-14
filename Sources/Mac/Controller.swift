@@ -913,7 +913,7 @@ enum BadgeMessage: Equatable {
             notice = "Saved to the second clipboard."
             return true
         }
-        if output.copies, let change = clipboardAtStop, outputBoard?.changeCount != change {
+        if output.copies, let change = clipboardAtStop, !TemporaryPaste.owns(change, outputBoard?.changeCount ?? -1) {
             recovery = ("A newer copy is on the clipboard.", "Nothing was inserted. Use Copy when you’re ready.")
             return false
         }
