@@ -1,9 +1,9 @@
 # Changelog
 
-## 0.12.0 · Build 17 · Unreleased Mac rehearsal
+## 0.12.0 · Build 18 · Unreleased Mac rehearsal
 
+- Check that a Stop without a focused window stays rejected. Wait for the disposable editor to confirm its own caret before testing fresh insertions.
 - Give the notch reveal and its controls a shared start time. Test the original animation being applied again while the panel is opening.
-
 - Guide first launch through microphone, model, output, hotkey and practice. Show a short review on upgrades that have working settings.
 - Choose System default or an individual microphone. The app sets its own audio input. It refuses an unavailable selection.
 - Keep Toggle as the default. Hold starts on a deliberate modifier hold or a key combination and finishes on release.

@@ -40,6 +40,8 @@ Only with existing Accessibility and event posting access, run the disposable in
 
     bash Scripts/test-delivery.sh
 
+The receiver confirms its own key window, editor and collapsed caret before each fresh delivery test. In the continuation case it withholds the first window until a Stop has been refused. The original Stop must remain refused after the editor opens. Confirm three new takes preserve adjacent text. A real deactivation ends the check without reactivating the receiver or retrying a write. Keep interrupted runs separate from successes.
+
 ## Camera and desktop check
 
 Use **Settings → Indicator → Below the notch → Show preview** with the microphone off. On a notched Mac, use a light menu background. Check both sides of the camera as the preview opens and closes. The sides should stay continuous, with no light wedges or step at the menu bar. Open Mission Control, show the desktop and switch Spaces. Check that the indicator stays anchored and never takes keyboard focus. Try Left, Center and Right with all three styles. Check that the timer, levels and single Stop control remain visible below the camera. Repeat with Reduce Motion, a side Dock, scaled display mode, a full-screen test window and a flat external display.

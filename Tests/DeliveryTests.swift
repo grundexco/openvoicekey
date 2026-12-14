@@ -22,6 +22,17 @@ private let expected = "Before \(sample) after"
         loaded = true
     }
 
+    // An active app may have no key window. Signal from the receiver's event
+    // loop after AppKit confirms this specific disposable insertion point.
+    func announceNativeCaret(_ message: String, contents: String = original, offset: Int = 7) {
+        guard !caretReady, NSApp.isActive, isKeyWindow, firstResponder === editor else { return }
+        guard !receivedPaste, editor.string == contents,
+              editor.selectedRange() == NSRange(location: offset, length: 0) else { exit(11) }
+        testBoard.clearContents()
+        guard testBoard.setString(message, forType: .string) else { exit(8) }
+        caretReady = true
+    }
+
     func prepareCaret(in view: WKWebView) {
         guard loaded, isKeyWindow, NSApp.isActive, !preparingCaret else { return }
         preparingCaret = true
@@ -67,6 +78,10 @@ private let expected = "Before \(sample) after"
         if args.count == 4, args[1] == "--fixture" {
             await receive(name: args[2], mode: args[3])
             return
+        }
+        guard !IsSecureEventInputEnabled() else {
+            print("SKIP · Secure Input is active. No fixture activated.")
+            exit(77)
         }
         guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else {
             print("SKIP · test runner has no Accessibility or event posting access. No permission requested.")
@@ -116,10 +131,16 @@ private let expected = "Before \(sample) after"
                 """, baseURL: nil)
         } else { window.contentView!.addSubview(text) }
         window.center()
-        window.makeKeyAndOrderFront(nil)
-        app.activate(ignoringOtherApps: true)
-        window.makeFirstResponder(window.web ?? text)
-        text.setSelectedRange(NSRange(location: 7, length: 0))
+        if mode == "continuation" {
+            // Reproduce activation preceding the first key window. Only
+            // present the editor after the sender has checked the empty state.
+            app.activate(ignoringOtherApps: true)
+        } else {
+            window.makeKeyAndOrderFront(nil)
+            app.activate(ignoringOtherApps: true)
+            window.makeFirstResponder(window.web ?? text)
+            text.setSelectedRange(NSRange(location: 7, length: 0))
+        }
         // Two fields with identical contents and caret offsets in the same PID.
         let first: TestWindow? = mode == "windows" ? TestWindow(
             contentRect: window.frame.offsetBy(dx: -60, dy: 80),
@@ -146,13 +167,25 @@ private let expected = "Before \(sample) after"
         // A command-line AppKit receiver needs an explicit application event loop.
         Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { _ in
             MainActor.assumeIsolated {
+                if mode == "continuation", app.isActive, !window.isVisible,
+                   window.testBoard.string(forType: .string) == "open-editor" {
+                    window.makeKeyAndOrderFront(nil)
+                    window.makeFirstResponder(text)
+                    text.setSelectedRange(NSRange(location: 7, length: 0))
+                }
                 if let first {
+                    first.announceNativeCaret("native-caret-ready")
                     guard first.editor.string == original, !first.receivedPaste else { exit(4) }
                     if first.isKeyWindow && window.testBoard.string(forType: .string) == "switch" {
                         window.makeKeyAndOrderFront(nil)
                         window.makeFirstResponder(text)
                         text.setSelectedRange(NSRange(location: 7, length: 0))
                     }
+                    if first.caretReady, !first.isKeyWindow {
+                        window.announceNativeCaret("switch-ready")
+                    }
+                } else if window.web == nil {
+                    window.announceNativeCaret("native-caret-ready")
                 }
                 if let web = window.web {
                     if !window.caretReady {
@@ -183,6 +216,7 @@ private let expected = "Before \(sample) after"
         let text = window.editor!
         let initial = "A synthetic document for safe insertion"
         text.string = initial
+        text.setSelectedRange(NSRange(location: 0, length: 0))
         text.frame = NSRect(x:10,y:46,width:365,height:35)
         let alternate = NSTextView(frame:NSRect(x:10,y:8,width:195,height:30))
         alternate.string = initial
@@ -212,6 +246,7 @@ private let expected = "Before \(sample) after"
                 guard Date() < deadline else { exit(5) }
                 guard text.string == initial, alternate.string == initial, second.editor.string == initial,
                       secure.stringValue.isEmpty, !window.receivedPaste, !second.receivedPaste else { exit(6) }
+                window.announceNativeCaret("native-caret-ready", contents: initial, offset: 0)
                 let board = window.testBoard!
                 let command = board.string(forType:.string) ?? ""
                 if command == "finish" { exit(rounds == 100 ? 0 : 7) }
@@ -261,24 +296,34 @@ private let expected = "Before \(sample) after"
         }
         for _ in 0..<60 where !inFront() { try await Task.sleep(for: .milliseconds(40)) }
         guard inFront() else { throw Problem("Test editor did not activate.") }
-        if mode == "web" {
-            // Wait for this specific DOM and caret, never for a fixed sleep or
-            // a transient !isLoading from the initial blank page. Keep the
-            // original 900 ms preparation limit. There is one insertion attempt.
-            let limit = ContinuousClock.now.advanced(by: .milliseconds(900))
-            while board.string(forType: .string) != "web-caret-ready" {
-                guard receiver.isRunning else { throw Problem("Web fixture exited \(receiver.terminationStatus) before readiness.") }
-                guard inFront() else { throw Problem("Web fixture lost foreground before readiness.") }
-                guard ContinuousClock.now < limit else { throw Problem("Web caret missing at 900 ms.") }
+        func waitForCaret(_ message: String, deadlineMS: Int) async throws {
+            // Readiness is a fixture precondition. Never repeat an attempted
+            // write, re-activate a window or relax the production AX checks.
+            let limit = ContinuousClock.now.advanced(by: .milliseconds(deadlineMS))
+            while board.string(forType: .string) != message {
+                guard receiver.isRunning else { throw Problem("\(mode) fixture exited \(receiver.terminationStatus) before readiness.") }
+                guard inFront() else { throw Problem("\(mode) fixture lost foreground before readiness.") }
+                guard ContinuousClock.now < limit else { throw Problem("\(message) missing at \(deadlineMS) ms.") }
                 try await Task.sleep(for: .milliseconds(10))
             }
-            guard inFront() else { throw Problem("Web fixture lost foreground after readiness.") }
+            guard inFront() else { throw Problem("\(mode) fixture lost foreground after readiness.") }
             board.clearContents()
             guard board.setString(sample, forType: .string) else { throw Problem("Private board unavailable.") }
-            print("PASS · WebKit confirmed its untouched DOM and collapsed caret")
-        } else {
-            try await Task.sleep(for: .milliseconds(160))
         }
+        var missingWindow: StopDestination?
+        if mode == "continuation" {
+            // A Stop before any focused window exists must not attach to
+            // a future editor. This is a separate refusal, with no write.
+            guard let empty = StopDestination.current(allowPaste: true, expectedPID: pid),
+                  await empty.resolve() == nil, inFront() else { throw Problem("Unfocused window was eligible.") }
+            missingWindow = empty
+            board.clearContents()
+            guard board.setString("open-editor", forType: .string) else { throw Problem("Cannot open fixture.") }
+            print("PASS · foreground without a window refused before opening the continuation editor")
+        }
+        try await waitForCaret(mode == "web" ? "web-caret-ready" : "native-caret-ready", deadlineMS: 900)
+        if let missingWindow, await missingWindow.resolve() != nil { throw Problem("A stale Stop acquired the new editor.") }
+        if mode == "web" { print("PASS · WebKit confirmed its untouched DOM and collapsed caret") }
         if mode == "unsafe" {
             // Losing focus and a receiver reporting an unsafe write used to
             // produce the same error. Record only test state, never app names.
@@ -340,21 +385,22 @@ private let expected = "Before \(sample) after"
             }
             board.clearContents()
             guard board.setString("switch", forType: .string) else { throw Problem("Could not switch windows.") }
-            for _ in 0..<65 {
-                try await Task.sleep(for: .milliseconds(20))
-                if !initial.matches() { break }
-            }
+            try await waitForCaret("switch-ready", deadlineMS: 1300)
             guard inFront(), !initial.matches() else { throw Problem("First window stayed eligible.") }
-            board.clearContents()
-            guard board.setString(sample, forType: .string) else { throw Problem("Could not reset test board.") }
         }
         guard inFront() else { throw Problem("\(mode) fixture lost foreground before Stop.") }
         guard let pinned = StopDestination.current(allowPaste: true, expectedPID: pid), pinned.pid == pid else {
             throw Problem("\(mode) failed to pin its own process at Stop.")
         }
         guard var target = await pinned.resolve() else {
-            let cause = receiver.isRunning ? "foreground \(inFront())" : "exit \(receiver.terminationStatus)"
-            throw Problem("\(mode) insertion point unavailable after Stop. Receiver \(cause).")
+            // NSWorkspace can still report the old PID during deactivation.
+            // Observe only our fixture process. No new probe or insertion.
+            let active = NSRunningApplication(processIdentifier: pid)?.isActive == true
+            let foreground = inFront()
+            let secure = IsSecureEventInputEnabled()
+            try await Task.sleep(for: .milliseconds(80))
+            let status = receiver.isRunning ? "running" : "exit \(receiver.terminationStatus)"
+            throw Problem("\(mode) insertion point unavailable after Stop. Fixture active \(active), foreground \(foreground), Secure Input \(secure), \(status).")
         }
         if mode == "continuation" {
             let settings = Settings()
