@@ -129,6 +129,10 @@ struct Store {
         guard fm.fileExists(atPath: file(name).path) else { return nil }
         return try JSONDecoder().decode(type, from: Data(contentsOf: file(name)))
     }
+    func initialHistory(days: Int) throws -> [Entry] {
+        let entries = days == 0 ? [] : try load([Entry].self, "history.json") ?? []
+        return try keep(entries, days: days)
+    }
     static func retained(_ entries: [Entry], days: Int, now: Date) -> [Entry] {
         guard [1, 7, 30].contains(days) else { return [] }
         return Array(entries.lazy.filter {

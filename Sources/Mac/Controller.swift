@@ -171,8 +171,9 @@ enum BadgeMessage: Equatable {
         }
         if ![0,1,7,30].contains(saved.retention) { saved.retention = 0 }
         settings = saved
-        let entries = try store.load([Entry].self, "history.json") ?? []
-        history = try store.keep(entries, days: saved.retention)
+        // Off must clear even a malformed history file. Never decode old
+        // content when the persisted policy says not to retain any.
+        history = try store.initialHistory(days: saved.retention)
         shortcut.action = { [weak self] in
             guard let self else { return }
             if self.tryingShortcut || self.page == .shortcutGuide {
@@ -938,10 +939,10 @@ enum BadgeMessage: Equatable {
             return false
         }
         if outcome == .pasteSent {
-            notice = copied ? "Paste sent. Text copied." : "Paste sent to the field selected at Stop."
+            notice = copied ? "Paste sent. Text copied." : "Paste sent. Check the field before copying again."
             return true
         }
-        notice = inserted ? (copied ? "Inserted and copied." : "Inserted at the cursor.") :
+        notice = inserted ? (copied ? "Insertion requested. Text copied." : "Insertion requested at the cursor.") :
             (copied ? "Copied to the Mac clipboard." : "Transcript ready.")
         return inserted || copied
     }
@@ -1298,6 +1299,31 @@ extension Controller {
         update(\.retention, 7)
         try await runTake(moved: false)
         print("PASS · newer copies win during recognition and History Off preserves manual recovery")
+        if CommandLine.arguments.contains("--test-failed-exit") {
+            throw Problem("Intentional test failure with Metal loaded.")
+        }
+        // Pair the independent AX refusal suite with app-level recovery
+        // assertions. This one uses only injected targets and the test board.
+        update(\.output, Destination.cursor)
+        let saved = self.last
+        defer { self.last = saved; recovery = nil }
+        for offset in 0..<20 {
+            for kind in 0..<5 {
+                let item = Entry(text:"Recover café " + String(offset), model:"test", seconds:1)
+                self.last = item
+                var commands = 0
+                let unsafe = InsertionTarget(matches: {
+                    InsertionTarget.accepts(role:"AXTextArea", subrole:kind == 4 ? "AXSecureTextField" : nil,
+                        protected:kind == 3, disabled:kind == 2, editable:true,
+                        selection:CFRange(location:offset, length:kind == 1 ? 2 : 0)) && kind != 0
+                },direct:{ _ in commands += 1; return .success },paste:{ commands += 1; return true })
+                recovery = nil
+                let originalChange = board.changeCount
+                guard !deliver(item,to:unsafe), self.last == item, recovery != nil, commands == 0,
+                      board.changeCount == originalChange else { throw Problem("Unsafe delivery lost recovery.") }
+            }
+        }
+        print("PASS · 100 controller refusals retained recovery without writing or signalling success")
         await engine.unload()
     }
 }

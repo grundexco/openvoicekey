@@ -95,7 +95,15 @@ import SwiftUI
             if testing { fputs("Launch failed: \(error.localizedDescription)\n", stderr); exit(1) }
             let alert = NSAlert(error: error)
             alert.messageText = "OpenVoiceKey couldn’t start"
-            alert.runModal()
+            if error is DecodingError {
+                alert.informativeText = "The saved settings or history could not be read. The originals are unchanged. Back up the OpenVoiceKey folder, then restore the damaged file from a known-good copy."
+                alert.addButton(withTitle: "Show folder")
+                alert.addButton(withTitle: "Quit")
+                if alert.runModal() == .alertFirstButtonReturn,
+                   let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+                    NSWorkspace.shared.open(support.appendingPathComponent("OpenVoiceKey"))
+                }
+            } else { alert.runModal() }
             NSApp.terminate(nil)
         }
     }

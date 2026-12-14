@@ -50,6 +50,7 @@ private let expected = "Before \(sample) after"
             try await send(mode: "paste")
             try await send(mode: "web")
             try await send(mode: "windows")
+            try await send(mode: "unsafe")
         } catch {
             fputs("FAIL · \(error.localizedDescription)\n", stderr)
             exit(1)
@@ -107,6 +108,7 @@ private let expected = "Before \(sample) after"
             first.makeFirstResponder(first.editor)
             first.editor.setSelectedRange(NSRange(location: 7, length: 0))
         }
+        if mode == "unsafe" { unsafeEditor(window, app: app); return }
         let end = Date().addingTimeInterval(5)
         // A command-line AppKit receiver needs an explicit application event loop.
         Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { _ in
@@ -136,6 +138,64 @@ private let expected = "Before \(sample) after"
         app.run()
     }
 
+    // A second process owns every field in this matrix. Each round pins a
+    // known insertion point, changes exactly one condition, then verifies
+    // the original and alternate editors before acknowledging the next round.
+    @MainActor private static func unsafeEditor(_ window: TestWindow, app: NSApplication) {
+        let board = window.testBoard!
+        let text = window.editor!
+        let initial = "A synthetic document for safe insertion"
+        text.string = initial
+        text.frame = NSRect(x:10,y:46,width:365,height:35)
+        let alternate = NSTextView(frame:NSRect(x:10,y:8,width:195,height:30))
+        alternate.string = initial
+        let secure = NSSecureTextField(frame:NSRect(x:210,y:8,width:165,height:30))
+        window.contentView!.addSubview(alternate)
+        window.contentView!.addSubview(secure)
+        let second = TestWindow(contentRect:window.frame.offsetBy(dx:25,dy:170),
+                                styleMask:[.titled],backing:.buffered,defer:false)
+        second.title = "OpenVoiceKey • Alternate test window"
+        second.testBoard = board
+        second.editor = NSTextView(frame:second.contentView!.bounds)
+        second.editor.string = initial
+        second.contentView!.addSubview(second.editor)
+        let deadline = Date().addingTimeInterval(45)
+        var rounds = 0
+        Timer.scheduledTimer(withTimeInterval:0.008,repeats:true) { _ in
+            MainActor.assumeIsolated {
+                guard Date() < deadline else { exit(5) }
+                guard text.string == initial, alternate.string == initial, second.editor.string == initial,
+                      secure.stringValue.isEmpty, !window.receivedPaste, !second.receivedPaste else { exit(6) }
+                let board = window.testBoard!
+                let command = board.string(forType:.string) ?? ""
+                if command == "finish" { exit(rounds == 100 ? 0 : 7) }
+                let offset = rounds / 5
+                if command == "pin" {
+                    window.makeKeyAndOrderFront(nil)
+                    window.makeFirstResponder(text)
+                    text.setSelectedRange(NSRange(location:offset,length:0))
+                } else if command == "move" {
+                    switch rounds % 5 {
+                    case 0: text.setSelectedRange(NSRange(location:offset+1,length:0))
+                    case 1: text.setSelectedRange(NSRange(location:offset,length:2))
+                    case 2:
+                        second.makeKeyAndOrderFront(nil)
+                        second.makeFirstResponder(second.editor)
+                        second.editor.setSelectedRange(NSRange(location:offset,length:0))
+                    case 3:
+                        window.makeFirstResponder(alternate)
+                        alternate.setSelectedRange(NSRange(location:offset,length:0))
+                    default: window.makeFirstResponder(secure)
+                    }
+                    rounds += 1
+                } else { return }
+                board.clearContents()
+                guard board.setString("ack-" + command, forType:.string) else { exit(8) }
+            }
+        }
+        app.run()
+    }
+
     @MainActor private static func send(mode: String) async throws {
         let paste = mode != "direct"
         let board = NSPasteboard.withUniqueName()
@@ -153,6 +213,41 @@ private let expected = "Before \(sample) after"
         for _ in 0..<60 where !inFront() { try await Task.sleep(for: .milliseconds(40)) }
         guard inFront() else { throw Problem("Test editor did not activate.") }
         try await Task.sleep(for: .milliseconds(mode == "web" ? 900 : 160))
+        if mode == "unsafe" {
+            func command(_ value:String) async throws {
+                board.clearContents()
+                guard board.setString(value, forType:.string) else { throw Problem("Private board unavailable.") }
+                for _ in 0..<120 {
+                    try await Task.sleep(for:.milliseconds(5))
+                    guard inFront() else { throw Problem("Lost focus in disposable receiver.") }
+                    if board.string(forType:.string) == "ack-" + value { return }
+                }
+                throw Problem("Fixture did not acknowledge \(value).")
+            }
+            for index in 0..<100 {
+                try await command("pin")
+                guard inFront(), let pinned = StopDestination.current(allowPaste:true), pinned.pid == pid,
+                      let target = await pinned.resolve(), target.matches() else {
+                    throw Problem("Cannot pin unsafe fixture \(index).")
+                }
+                try await command("move")
+                try await Task.sleep(for:.milliseconds(16))
+                guard inFront(), !target.matches(),
+                      target.insert(sample, fallback:true, board:board) == .blocked,
+                      board.string(forType:.string) == "ack-move" else {
+                    throw Problem("Destination not refused at \(index).")
+                }
+                if index % 5 == 4, inFront(), InsertionTarget.current() != nil {
+                    throw Problem("Secure field was eligible at \(index).")
+                }
+            }
+            board.clearContents()
+            _ = board.setString("finish",forType:.string)
+            for _ in 0..<100 where receiver.isRunning { try await Task.sleep(for:.milliseconds(10)) }
+            guard !receiver.isRunning, receiver.terminationStatus == 0 else { throw Problem("Receiver detected unsafe write.") }
+            print("PASS · 100/100 cross-process refusals, 20 each for caret, selection, same-PID window, field and secure target. Zero writes.")
+            return
+        }
         if mode == "windows" {
             guard inFront(), let initial = InsertionTarget.current(allowPaste: true), initial.matches() else {
                 throw Problem("Could not identify the first window.")

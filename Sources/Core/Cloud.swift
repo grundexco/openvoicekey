@@ -33,8 +33,12 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
 }
 
 enum Cloud {
+    typealias Transport = (URLRequest) async throws -> (Data, Int)
+    static func validKey(_ value: String) -> Bool {
+        !value.isEmpty && value.utf8.count <= 4096 && value.utf8.allSatisfy { (33...126).contains($0) }
+    }
     static func request(_ provider: Provider, key: String, audio: Data, prompt: PromptOptions = PromptOptions()) throws -> URLRequest {
-        guard provider != .local, !key.isEmpty, !key.contains(where: \.isWhitespace) else {
+        guard provider != .local, validKey(key) else {
             throw Problem("Select a cloud provider and add a valid API key.")
         }
         let endpoint = provider == .openAI
@@ -99,15 +103,17 @@ enum Cloud {
         throw Problem("No complete transcript was returned.")
     }
 
-    static func transcribe(_ provider: Provider, key: String, samples: [Float], prompt: PromptOptions = PromptOptions()) async throws -> String {
+    static func transcribe(_ provider: Provider, key: String, samples: [Float], prompt: PromptOptions = PromptOptions(), transport: Transport = send) async throws -> String {
         let request = try request(provider, key: key, audio: PCM.wave(samples), prompt: prompt)
-        let (data, status) = try await send(request)
+        try Task.checkCancellation()
+        let (data, status) = try await transport(request)
+        try Task.checkCancellation()
         return try result(data, status: status, provider: provider)
     }
 
     static func editRequest(_ provider: Provider, key: String, text: String, prompt: PromptOptions) throws -> URLRequest {
         guard provider != .local, prompt.wantsEditing, !text.isEmpty,
-              !key.isEmpty, !key.contains(where: \.isWhitespace) else {
+              validKey(key) else {
             throw Problem("Choose a cloud provider and enter editing instructions.")
         }
         let openAI = provider == .openAI
@@ -138,13 +144,15 @@ enum Cloud {
             .compactMap { $0["text"] as? String }.joined(separator: "\n")
     }
 
-    static func edit(_ provider: Provider, key: String, text: String, prompt: PromptOptions) async throws -> String {
+    static func edit(_ provider: Provider, key: String, text: String, prompt: PromptOptions, transport: Transport = send) async throws -> String {
         let request = try editRequest(provider, key: key, text: text, prompt: prompt)
-        let (data, status) = try await send(request)
+        try Task.checkCancellation()
+        let (data, status) = try await transport(request)
+        try Task.checkCancellation()
         return try editResult(data, status: status, provider: provider)
     }
 
-    private static func send(_ request: URLRequest) async throws -> (Data, Int) {
+    static func send(_ request: URLRequest) async throws -> (Data, Int) {
         try Task.checkCancellation()
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil

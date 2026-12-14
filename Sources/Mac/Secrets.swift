@@ -22,7 +22,7 @@ enum Secrets {
     }
     static func save(_ key: String, for provider: Provider) throws {
         let clean = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard provider != .local, !clean.isEmpty, !clean.contains(where: \.isWhitespace) else {
+        guard provider != .local, Cloud.validKey(clean) else {
             throw Problem("Enter a key without spaces.")
         }
         let base = query(provider)
@@ -32,18 +32,21 @@ enum Secrets {
         let status = added == errSecDuplicateItem ? SecItemUpdate(base as CFDictionary, fields as CFDictionary) : added
         guard status == errSecSuccess else { throw Problem("Keychain couldn’t save this key.") }
     }
-    static func read(_ provider: Provider) throws -> String {
+    static func read(_ provider: Provider,
+                     lookup: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>) -> OSStatus = { SecItemCopyMatching($0, $1) }) throws -> String {
+        guard provider != .local else { throw Problem("Local models do not use API keys.") }
         var item: CFTypeRef?
         var options = query(provider)
         options[kSecReturnData as String] = true
-        guard SecItemCopyMatching(options as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data, let key = String(data: data, encoding: .utf8), !key.isEmpty else {
+        guard lookup(options as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data, let key = String(data: data, encoding: .utf8), Cloud.validKey(key) else {
             throw Problem("Add or unlock your \(provider.rawValue) key in Models.")
         }
         return key
     }
-    static func remove(_ provider: Provider) throws {
-        let status = SecItemDelete(query(provider) as CFDictionary)
+    static func remove(_ provider: Provider, delete: (CFDictionary) -> OSStatus = { SecItemDelete($0) }) throws {
+        guard provider != .local else { throw Problem("Local models do not use API keys.") }
+        let status = delete(query(provider) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw Problem("Keychain couldn’t remove the key.")
         }

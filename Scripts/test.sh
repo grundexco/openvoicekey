@@ -6,3 +6,5 @@ swiftc -swift-version 5 -parse-as-library Sources/Core/*.swift Tests/CoreTests.s
 .build/core-tests
 swiftc -swift-version 5 -parse-as-library Sources/Core/*.swift Sources/Mac/{Capture,Desktop,Feedback}.swift Tests/DesktopTests.swift -o .build/desktop-tests
 .build/desktop-tests
+swiftc -swift-version 5 -parse-as-library Sources/Core/*.swift Sources/Mac/Secrets.swift Tests/PrivacyTests.swift -o .build/privacy-tests
+.build/privacy-tests

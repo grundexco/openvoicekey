@@ -732,7 +732,7 @@ struct MainView: View {
         } else {
             let provider = app.settings.provider
             VStack(alignment: .leading, spacing: 14) {
-                Text("Use your own " + provider.rawValue + " key").font(.headline)
+                Text("Experimental · Use your own " + provider.rawValue + " key").font(.headline)
                 Text(provider.apiModel).font(.callout.monospaced()).foregroundStyle(theme.secondary)
                 Text("Each new recording goes to \(provider.rawValue) for transcription. Provider fees and data policies may apply. Optional editing sends your transcript and instructions in a second request that may cost extra. Saved history is never included.")
                     .fixedSize(horizontal: false, vertical: true)
