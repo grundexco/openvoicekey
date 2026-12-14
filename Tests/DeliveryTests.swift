@@ -74,6 +74,7 @@ private let expected = "Before \(sample) after"
         }
         do {
             try await send(mode: "direct")
+            try await send(mode: "continuation")
             try await send(mode: "paste")
             try await send(mode: "web")
             try await send(mode: "windows")
@@ -135,6 +136,12 @@ private let expected = "Before \(sample) after"
             first.editor.setSelectedRange(NSRange(location: 7, length: 0))
         }
         if mode == "unsafe" { unsafeEditor(window, app: app); return }
+        let focusToken = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification,
+                                                                object: app, queue: .main) { _ in
+            fputs("Fixture deactivated in \(mode). Stopped without reactivation.\n", stderr)
+            exit(9)
+        }
+        defer { NotificationCenter.default.removeObserver(focusToken) }
         let end = Date().addingTimeInterval(5)
         // A command-line AppKit receiver needs an explicit application event loop.
         Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { _ in
@@ -155,8 +162,14 @@ private let expected = "Before \(sample) after"
                             if value as? Bool == true && window.receivedPaste { exit(0) }
                         }
                     }
+                } else if mode == "continuation" {
+                    if text.string == "Before Please check whether the café opens. The door is blue. after",
+                       !window.receivedPaste { exit(0) }
                 } else if text.string == expected && window.receivedPaste == (mode != "direct") { exit(0) }
-                if Date() >= end { exit(2) }
+                if Date() >= end {
+                    fputs("Fixture timed out in \(mode) without confirming its text.\n", stderr)
+                    exit(2)
+                }
             }
         }
         app.run()
@@ -233,7 +246,7 @@ private let expected = "Before \(sample) after"
     }
 
     @MainActor private static func send(mode: String) async throws {
-        let paste = mode != "direct"
+        let paste = mode != "direct" && mode != "continuation"
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         guard board.setString(sample, forType: .string) else { throw Problem("Test board unavailable.") }
@@ -340,7 +353,43 @@ private let expected = "Before \(sample) after"
             throw Problem("\(mode) failed to pin its own process at Stop.")
         }
         guard var target = await pinned.resolve() else {
-            throw Problem("\(mode) insertion point unavailable after Stop. Fixture still foreground: \(inFront()).")
+            let cause = receiver.isRunning ? "foreground \(inFront())" : "exit \(receiver.terminationStatus)"
+            throw Problem("\(mode) insertion point unavailable after Stop. Receiver \(cause).")
+        }
+        if mode == "continuation" {
+            let settings = Settings()
+            var previous: LastInsertion?
+            let takes = [("Please check whether.", "Please check whether"), ("The café opens.", " the café opens."),
+                         ("The door is blue.", " The door is blue.")]
+            for (i, take) in takes.enumerated() {
+                if i > 0 {
+                    guard inFront(), let pin = StopDestination.current(allowPaste: false, expectedPID: pid),
+                          let next = await pin.resolve() else { throw Problem("Could not reacquire take \(i).") }
+                    target = next
+                }
+                let payload = target.formatted(take.0, settings: settings, previous: previous)
+                guard payload == take.1, inFront(), target.insert(payload, fallback: false, board: board) == .inserted else {
+                    throw Problem("Continuation mismatch at take \(i).")
+                }
+                previous = LastInsertion(point: target.position, payload: payload)
+            }
+            for _ in 0..<120 where receiver.isRunning { try await Task.sleep(for: .milliseconds(45)) }
+            guard !receiver.isRunning, receiver.terminationStatus == 0, board.string(forType: .string) == sample else {
+                throw Problem("Receiver did not confirm all three takes.")
+            }
+            print("PASS · external AppKit editor confirmed three successive takes at real AX carets with adjacent text intact")
+            return
+        }
+        if mode == "direct" {
+            var settings = Settings()
+            guard target.formatted("The next item", settings: settings, previous: nil) == "The next item" else {
+                throw Problem("Default unexpectedly adapted to a typed field.")
+            }
+            settings.useNearbyText = true
+            guard target.formatted("The next item", settings: settings, previous: nil) == "the next item" else {
+                throw Problem("Bounded cursor context did not match the disposable field.")
+            }
+            print("PASS · optional adjacent range on an isolated AX field, off by default")
         }
         let verify = target.matches
         target.matches = { inFront() && verify() }

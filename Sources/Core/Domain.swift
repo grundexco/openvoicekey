@@ -71,11 +71,13 @@ struct Catalog: Codable {
 
 enum Cleanup: String, Codable, CaseIterable {
     case faithful = "Faithful", spelling = "Spelling", light = "Light"
+    // Keep the on-disk value "Light" readable by previous versions.
+    var title: String { self == .light ? "Natural" : rawValue }
     var detail: String {
         switch self {
-        case .faithful: return "Keep the transcript exactly as the model returned it."
-        case .spelling: return "Apply your dictionary. Keep hesitations and phrasing."
-        case .light: return "Apply your dictionary and trim common English fillers like “um” and “uh”."
+        case .faithful: return "Model output only. No dictionary or cleanup."
+        case .spelling: return "Dictionary only. Keep hesitations."
+        case .light: return "Default · Dictionary, fewer fillers, clearer lists and sentences."
         }
     }
 }
@@ -84,6 +86,11 @@ struct Settings: Codable {
     var provider = Provider.local
     var localID = "base.en"
     var cleanup = Cleanup.light
+    private var adjacentText: Bool?
+    var useNearbyText: Bool {
+        get { adjacentText ?? false }
+        set { adjacentText = newValue ? true : nil }
+    }
     var lexicon = ""
     var retention = 7
     var setupCompleted: Bool?

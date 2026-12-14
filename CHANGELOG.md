@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.0 · Build 15 · Unreleased Mac rehearsal
+
+- Give Dictate one central microphone when empty. Keep four everyday pages and one Settings destination. Find Prompts in Models, and Setup in Settings after completing onboarding.
+- Rename Light to Natural while keeping existing preferences readable. Apply conservative local English punctuation and preserve phrasing, repeated words and corrections.
+- Match consecutive takes to the expected caret for 90 seconds. Keep History standalone. Offer an optional, local check of up to three UTF-16 units before and one after the cursor for typed text.
+- Exercise consecutive takes with generated speech, three insertions into an independent AppKit process, protected fields and offline tests. External editors, physical inputs and trusted distribution still require validation.
+
 ## 0.10.1 · Build 14 · Unreleased Mac rehearsal
 
 - Extend the black recording panel into the camera cutout so the rounded corners meet a continuous edge. Keep the controls below the camera and mark the panel stationary during Mission Control.

@@ -263,7 +263,7 @@ import SwiftUI
         actions.addItem(withTitle: "Show Dictation", action: #selector(home), keyEquivalent: "1").target = self
         actions.addItem(withTitle: "Set Up Dictation…", action: #selector(setup), keyEquivalent: "").target = self
         actions.addItem(withTitle: "Set Up Input Monitoring…", action: #selector(showGuide), keyEquivalent: "").target = self
-        actions.addItem(withTitle: "Shortcut & Output…", action: #selector(settings), keyEquivalent: ",").target = self
+        actions.addItem(withTitle: "Settings…", action: #selector(settings), keyEquivalent: ",").target = self
         actions.addItem(withTitle: "Restore Menu Bar Icon", action: #selector(restoreIcon), keyEquivalent: "").target = self
         actions.addItem(.separator())
         actions.addItem(withTitle: "Close to Menu Bar", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
@@ -326,7 +326,7 @@ import SwiftUI
         }
         menu.addItem(.separator())
         item("Show dictation", #selector(home), "macwindow")
-        item("Shortcut & Output…", #selector(settings), "keyboard")
+        item("Settings…", #selector(settings), "gearshape")
         item("Indicator & Menu Bar…", #selector(indicator), "menubar.rectangle")
         item("Sounds…", #selector(sounds), app.settings.sound.enabled ? "speaker.wave.2" : "speaker.slash")
         item("Models…", #selector(models), "square.stack.3d.up")
@@ -598,6 +598,27 @@ import SwiftUI
         if CommandLine.arguments.contains("--check-window") {
             present()
             try await Task.sleep(for: .milliseconds(350))
+            guard let main = NSApp.mainMenu?.items.first?.submenu,
+                  let action = main.item(withTitle: "Settings…"), action.keyEquivalent == "," else {
+                throw Problem("Missing Settings command.")
+            }
+            app.preferences = .privacy
+            main.performActionForItem(at: main.index(of: action))
+            guard app.page == .settings, app.preferences == .shortcut else { throw Problem("Settings did not open General.") }
+            menuNeedsUpdate(menu)
+            let routes: [(String, Page, PreferencesPage?)] = [
+                ("Indicator & Menu Bar…", .settings, .recording), ("Sounds…", .settings, .sound),
+                ("Settings…", .settings, .shortcut), ("Models…", .models, nil),
+                ("Set Up Dictation…", .setup, nil), ("Show dictation", .dictate, nil)
+            ]
+            for (name, page, section) in routes {
+                guard let item = menu.item(withTitle: name) else { throw Problem("Missing menu item " + name) }
+                menu.performActionForItem(at: menu.index(of: item))
+                guard app.page == page, section == nil || app.preferences == section else {
+                    throw Problem("Menu route failed for " + name)
+                }
+            }
+            print("PASS · Command-comma menu action, General and six menu routes including Setup and Dictate")
             for iteration in 0..<2 {
                 guard window.isVisible, NSApp.activationPolicy() == .regular,
                       let red = window.standardWindowButton(.closeButton) else { throw Problem("Missing close control.") }
@@ -771,7 +792,7 @@ import SwiftUI
         if CommandLine.arguments.contains("--render-states") {
             let states = ["Ready", "Listening", "ConfirmCancel", "Transcribing", "Review", "Fallback", "Test", "Setup",
                           "Models", "Cloud", "History", "Starting", "Incomplete", "Copied", "Download",
-                          "Editing", "EditFailed", "Dictionary", "Prompts", "Shortcut", "Indicator", "Sounds", "Privacy",
+                          "Editing", "EditFailed", "Dictionary", "Prompts", "Shortcut", "General", "Typed", "Indicator", "Sounds", "Privacy",
                           "Guide", "GuideOff", "GuideWaiting", "GuideRetry", "GuideTest", "GuideSuccess", "EnableInsertion",
                           "ComboSetup", "ComboGuide", "ComboPassed", "ComboWaiting"]
             for dark in [true, false] {

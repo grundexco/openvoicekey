@@ -9,7 +9,7 @@ enum Page: String, CaseIterable {
         switch self {
         case .shortcutGuide: return "keyboard"
         case .setup: return "checklist"
-        case .dictate: return "waveform"
+        case .dictate: return "mic.fill"
         case .models: return "square.stack.3d.up"
         case .prompts: return "text.bubble"
         case .dictionary: return "character.book.closed"
@@ -89,6 +89,18 @@ enum BadgeMessage: Equatable {
     var holdingModifier: Bool { Shortcut.chord(for: settings)?.modifierOnly == true }
     private let mic = Microphone()
     private var destinationAtStop: StopDestination?
+    private var previousInsertion: LastInsertion?
+    private var forgetInsertion: Task<Void, Never>?
+
+    private func remember(_ insertion: LastInsertion?) {
+        forgetInsertion?.cancel()
+        previousInsertion = insertion
+        guard let deadline = insertion?.expires else { return }
+        forgetInsertion = Task { [weak self] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            self?.previousInsertion = nil
+        }
+    }
     private var work: Task<Void, Never>?
     private var transfer: Task<Void, Never>?
     private var watch: Task<Void, Never>?
@@ -425,6 +437,11 @@ enum BadgeMessage: Equatable {
             let checkNow = !settings.autoCheck && next.autoCheck
             if next.provider != settings.provider || next.localID != settings.localID { spelling.clear() }
             if !testing && next.provider != settings.provider { hasCloudKey = Secrets.hasKey(next.provider) }
+            if next.cleanup != settings.cleanup || next.useNearbyText != settings.useNearbyText ||
+                next.output != settings.output || next.retention != settings.retention || next.prompt != settings.prompt ||
+                next.lexicon != settings.lexicon || next.provider != settings.provider || next.localID != settings.localID {
+                remember(nil)
+            }
             settings = next
             if changedRetention { prune(policyChanged: true) }
             if register && !next.shortcutEnabled { shortcut.disable() }
@@ -547,6 +564,7 @@ enum BadgeMessage: Equatable {
     }
 
     func clear(_ id: UUID? = nil) {
+        remember(nil)
         do {
             history = try store.keep(id == nil ? [] : history.filter { $0.id != id }, days: settings.retention)
             if id == nil || last?.id == id { last = nil; recovery = nil; dismissMessage() }
@@ -557,10 +575,10 @@ enum BadgeMessage: Equatable {
     }
 
     // Persistent clipboard writes are explicit. Compatibility paste has its own temporary transaction.
-    private func writeClipboard(_ entry: Entry) -> Bool {
+    private func writeClipboard(_ entry: Entry, payload: String? = nil) -> Bool {
         guard let board = outputBoard else { return false }
         board.clearContents()
-        return board.setString(entry.text, forType: .string)
+        return board.setString(payload ?? entry.text, forType: .string)
     }
 
     func copy(_ entry: Entry) {
@@ -791,6 +809,7 @@ enum BadgeMessage: Equatable {
     // Switching while speaking is expected. After Stop, a different app
     // invalidates the destination even if the user subsequently returns.
     func frontApplicationChanged(to pid: pid_t?) {
+        if let previousInsertion, previousInsertion.next.pid != pid { remember(nil) }
         guard phase == .decoding, let destinationAtStop, destinationAtStop.pid != pid else { return }
         clearDestination()
     }
@@ -884,6 +903,7 @@ enum BadgeMessage: Equatable {
             do { history = try store.keep([entry] + history, days: settings.retention) }
             catch { self.error = "Transcript ready, but history couldn’t be saved." }
         }
+        if reviewRequired { remember(nil) }
         let delivered = !reviewRequired && deliver(entry, to: destinationAtStop == nil ? nil : resolved)
         clipboardAtStop = nil
         if !testing {
@@ -939,24 +959,38 @@ enum BadgeMessage: Equatable {
 
     private func deliver(_ entry: Entry, to target: InsertionTarget? = nil) -> Bool {
         lastCopySucceeded = false
+        let previous = previousInsertion
+        remember(nil)
         let output = settings.output
         if output == .secondary {
             secondary = entry
             notice = "Saved to the second clipboard."
             return true
         }
-        if output.copies, let change = clipboardAtStop, !TemporaryPaste.owns(change, outputBoard?.changeCount ?? -1) {
+        func mayCopy() -> Bool {
+            guard output.copies, let change = clipboardAtStop else { return true }
+            guard !TemporaryPaste.owns(change, outputBoard?.changeCount ?? -1) else { return true }
             recovery = ("A newer copy is on the clipboard.", "Nothing was inserted. Use Copy when you’re ready.")
             return false
         }
-        let copied = output.copies && writeClipboard(entry)
+        guard mayCopy() else { return false }
+        // Only shape the final payload. History and manual recovery remain
+        // standalone. No cursor data is ever passed to a model or prompt.
+        let payload = target?.formatted(entry.text, settings: settings, previous: previous) ?? entry.text
+        // Accessibility queries may take time. Check ownership again before
+        // replacing a persistent copy, and recheck the target at the write.
+        guard mayCopy() else { return false }
+        let copied = output.copies && writeClipboard(entry, payload: payload)
         lastCopySucceeded = copied
         var outcome = InsertionTarget.Outcome.blocked
         if output.inserts, let target, let board = testing ? testBoard : NSPasteboard.general {
-            outcome = target.insert(entry.text, fallback: settings.pasteFallback && (!output.copies || copied),
+            outcome = target.insert(payload, fallback: settings.pasteFallback && (!output.copies || copied),
                                     board: board, copiedAt: copied ? board.changeCount : nil)
         }
         let inserted = outcome != .blocked
+        if inserted && settings.cleanup == .light && !settings.prompt.wantsEditing {
+            remember(LastInsertion(point: target?.position, payload: payload))
+        }
         if output.copies && !copied {
             recovery = (inserted ? "Text inserted, but copying failed." : "Copying failed.",
                         "Use Copy to try again or select the transcript manually.")
@@ -988,6 +1022,7 @@ enum BadgeMessage: Equatable {
     }
 
     func cancel(silent: Bool = false) {
+        remember(nil)
         let announce = !silent && !idle
         releaseEscape()
         feedback.silence()
@@ -1132,6 +1167,10 @@ extension Controller {
             if state == "Download" { busyID = catalog.models.last?.id; progress = 0.37 }
         case "Dictionary": page = .dictionary
         case "Prompts": page = .prompts
+        case "General", "Typed":
+            page = .settings
+            preferences = .shortcut
+            settings.useNearbyText = state == "Typed"
         case "Shortcut", "Indicator", "Sounds", "Privacy":
             page = .settings
             preferences = PreferencesPage(rawValue: state)!
@@ -1218,7 +1257,7 @@ extension Controller {
         update(\.output, Destination.cursor)
         fixtureTarget = InsertionTarget(matches: { editor.selectedRange() == NSRange(location: 7, length: 0) },
             direct: { _ in .attributeUnsupported }, paste: { editor.readSelection(from: board) })
-        func runTake(moved: Bool) async throws {
+        func runTake(moved: Bool, visit: Bool = true) async throws {
             let stream = CaptureBuffer(rate: speech.processingFormat.sampleRate)
             stream.append(buffer)
             testInput = stream
@@ -1227,7 +1266,7 @@ extension Controller {
             try tap()
             // Visit other apps while listening, then return and stop in the
             // same event turn. A stale activation for the correct PID is safe.
-            for pid: pid_t in [101, 202, 303, 101] { frontApplicationChanged(to: pid) }
+            if visit { for pid: pid_t in [101, 202, 303, 101] { frontApplicationChanged(to: pid) } }
             fixtureTarget = fieldAtStop
             try tap()
             frontApplicationChanged(to: 101)
@@ -1295,6 +1334,33 @@ extension Controller {
         }
         print("PASS · Right Option through Whisper to Insert and copy with simulated false AX success")
         print("PASS · five output choices with isolated clipboards and a missing insertion target")
+        let oldTarget = fixtureTarget
+        let joined = NSTextView(frame: editor.frame)
+        func joinTarget() -> InsertionTarget {
+            let point = TextPosition(pid: 101, window: "test-window" as NSString,
+                                     field: "test-field" as NSString, offset: joined.string.utf16.count)
+            return InsertionTarget(matches: { joined.selectedRange() == NSRange(location: point.offset, length: 0) },
+                                   direct: { _ in .attributeUnsupported }, paste: { joined.readSelection(from: board) },
+                                   position: point, nearby: { preconditionFailure("Default accessed draft text.") })
+        }
+        let fragment = Entry(text: "Please check whether.", model: "Fixture", seconds: 2)
+        guard deliver(fragment, to: joinTarget()), joined.string == "Please check whether" else {
+            throw Problem("Open fragment was unexpectedly closed.")
+        }
+        fixtureTarget = joinTarget()
+        try await runTake(moved: false, visit: false)
+        let continuation = " the" + last.text.dropFirst(3)
+        guard last.text.hasPrefix("The "), joined.string == "Please check whether" + continuation,
+              board.string(forType: .string) == continuation, self.last?.text == last.text,
+              history.first?.text == last.text, recovery == nil else { throw Problem("Continuation lost case or spacing.") }
+        let prefix = joined.string
+        fixtureTarget = joinTarget()
+        try await runTake(moved: false, visit: false)
+        guard joined.string == prefix + " " + last.text, !activated, recovery == nil else {
+            throw Problem("New sentence was joined as a fragment.")
+        }
+        fixtureTarget = oldTarget
+        print("PASS · consecutive Right Option takes, offline recognition, mid-sentence case, space, new sentence and standalone history")
         let unchanged = board.changeCount
         let originalField = editor.string
         editor.setSelectedRange(NSRange(location:7,length:0))
@@ -1489,6 +1555,9 @@ extension Controller {
             guard idle, last == before, !error.isEmpty, writes == 0 else { throw Problem("Silent control emitted text.") }
         }
         print("PASS · 3 ten-second silent and below-threshold controls, no text")
+        // Score raw recognition above. Exercise the shipping default over the entire endurance run.
+        update(\.cleanup, Cleanup.light)
+        print("Natural cleanup active for 500 cycles")
         // Every successful take counts once. Disturbances are extra and
         // must not change the last transcript or emit anything themselves.
         for i in 1...500 {

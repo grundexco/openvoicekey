@@ -16,11 +16,12 @@ offline with Whisper or bring your own OpenAI or Google API key.
 ## Get started
 
 The Mac preview requires macOS 14 or later on Apple silicon.
-The download above is 0.4.0. This checkout and its synthetic screenshots are 0.10.1 (build 14), a local rehearsal for 1.0. See [known limitations and recovery](docs/RELEASE.md).
+The download above is 0.4.0. This checkout and its synthetic screenshots are 0.11.0 (build 15), a local rehearsal for 1.0. See [known limitations and recovery](docs/RELEASE.md).
 The ZIP is ad hoc signed and has no Apple notarization. macOS may prevent a
 downloaded build from opening. You can also build it locally with the steps below.
 
-Open **Setup** in the sidebar. You can visit other pages while setting up.
+Open **Setup** in the sidebar on first launch. Later, open **Settings → Setup**.
+**⌘,** opens Settings from anywhere in OpenVoiceKey.
 The app checks again when you return from System Settings.
 
 ![Setup with sample permission states](docs/setup.png)
@@ -32,7 +33,7 @@ The app checks again when you return from System Settings.
    and add the running copy. **Output options** lets you choose review only.
 2. Choose **Allow microphone** and download a model. Base English runs locally.
    For other languages, open **Models** and choose a multilingual option.
-3. Choose **Shortcut & output** to select a preset or record a key. Try
+3. Choose **Settings → General** to select a preset or record a key. Try
    **Try Right Option…** if a combination is already active or **Use Right
    Option** otherwise. If it still says **This window only**, follow the
    [shortcut setup](#use-right-option-in-other-apps) steps.
@@ -49,13 +50,13 @@ An ad hoc build may need permission again. A shortcut that works in this
 window can still require additional access for other applications.
 
 Click the icon on the right of the Mac menu bar for dictation,
-copy, setup and sound controls. Choose **Indicator → Menu bar icon**
+copy, setup and sound controls. Choose **Settings → Indicator → Menu bar icon**
 to switch between Waveform, Microphone, Key and Speech. Click the red close button or press **⌘W**
 to hide the window and Dock icon. The global shortcut stays active.
 Choose **Show dictation** from the menu icon to bring the window back,
 or **Quit OpenVoiceKey** to exit.
 
-If the icon is missing, check **Indicator → Restore icon**. On macOS 26,
+If the icon is missing, check **Settings → Indicator → Restore icon**. On macOS 26,
 check **System Settings → Menu Bar → Allow in the Menu Bar** for OpenVoiceKey.
 If the app has no entry, quit and reopen from Finder. When the menu item
 has no visible slot, OpenVoiceKey keeps its Dock icon available.
@@ -81,7 +82,7 @@ If the destination declines Paste, the transcript stays available for ⌘V.
 **Insert at cursor** uses direct Accessibility insertion for native fields.
 Web editors can report that a direct write succeeded without displaying
 anything. OpenVoiceKey uses Paste first in those fields, temporarily
-replacing and restoring the clipboard. Turn off ⌘V in **Shortcut & output**
+replacing and restoring the clipboard. Turn off ⌘V in **Settings → General**
 for direct writes only. A sent Paste or uncertain write is never repeated.
 
 ## Shortcuts, recording and output
@@ -124,7 +125,7 @@ right Option are distinct. Caps Lock and Globe may still trigger system actions.
 
 ### Indicator and output
 
-**Indicator** defaults to a black panel that extends from the camera
+**Settings → Indicator** defaults to a black panel that extends from the camera
 housing while you speak. Each style shows elapsed time and voice levels
 together. The red button stops recording and transcribes the take. Press
 Esc twice or choose **Cancel dictation** from the menu bar to discard it.
@@ -163,7 +164,7 @@ and fall to stop. **Ceramic** layers a soft key impact and a brief ring.
 Each profile plays one quiet cue if processing takes longer than 650 ms. Completion, errors and cancellation have distinct sounds.
 All [eighteen original stereo cues](Resources/Sounds/CREDITS.md) play offline.
 
-Use the speaker on **Dictate** to mute feedback. In **Sounds** you can adjust
+Use the speaker on **Dictate** to mute feedback. In **Settings → Sounds** you can adjust
 the volume, turn off the processing cue or preview each sound with the mic off.
 
 ![Sound volume and previews](docs/sounds.png)
@@ -177,16 +178,55 @@ or `git hub => GitHub` for a phrase. Try the rules in the preview before recordi
 | --- | --- |
 | Faithful | Um, check the git hub issue. |
 | Spelling | Um, check the GitHub issue. |
-| Light (default) | Check the GitHub issue. |
+| Natural (default) | Check the GitHub issue. |
 
-These rules run locally after recognition. The recognizer can still change
-punctuation or omit words. Light cleanup targets common English fillers.
-There is no automatic training on edits.
+Natural is the new name for Light. It keeps the saved choice, applies your
+dictionary, trims common English hesitations and punctuates clear lists and
+separate instructions. This is useful for talking to an AI assistant without
+asking another model to rewrite your request.
+
+| Spoken text | Natural |
+| --- | --- |
+| um I need three things speed accuracy and privacy | I need three things: speed, accuracy, and privacy. |
+| review the latest change and check every test then show me the failures do not publish anything | Review the latest change and check every test. Then show me the failures. Do not publish anything. |
+| not 15 no I meant 50 | Not 15 no I meant 50 |
+
+The rules use English cues. Ambiguous phrases can remain long. For the
+recognizer’s own wording and punctuation choose **Faithful**, leave prompt
+editing off and disable Smart transcription if using Google. Recognition
+itself can miss words or supply punctuation. There is no automatic training.
+
+### Picking up mid-sentence
+
+Natural can join successive takes in the same field. For example, “Please
+check whether.” followed by “The café opens.” inserts “Please check whether
+the café opens.” A likely unfinished first take can lose its trailing period
+at insertion time. A finished sentence keeps it. The app inserts only new
+text and never goes back to edit the previous take.
+
+Automatic joining checks the app, window, field and expected cursor position
+for up to 90 seconds. It uses the last insertion’s ending and reads no draft
+text. A moved cursor, editor changes, missing accessibility information or
+a longer pause can leave takes separate. Familiar English words may start
+lowercase mid-sentence. Unfamiliar names keep their case. Add preferred
+spellings to **Dictionary**. The same cursor offset cannot prove that the
+draft was unchanged.
+
+For text you typed yourself, **Settings → General → Adapt to typed text**
+is optional and off by default. In a verified, non-secure editor it requests
+up to three UTF-16 units before the cursor and one after it. Only the
+spacing and punctuation decision is used. Nearby text stays in memory for
+the check, is never sent to a model and is never saved. Editors without
+range support can still use consecutive takes.
+
+The adjustment applies to Natural with prompt editing off. **Insert and copy**
+copies the exact insertion including any joining space. History, manual Copy
+and clipboard-only outputs keep standalone text.
 
 ## Private spelling preferences
 
 Type preferred names and phrase substitutions in **Dictionary**. Recognition
-hints under **Prompts** apply to the selected model. This build excludes the
+hints under **Models → Prompts** apply to the selected model. This build excludes the
 experimental window picker and screen capture. It never needs Screen Recording
 permission. The image test uses generated text only.
 
@@ -249,7 +289,7 @@ The model stays warm for two minutes after use.
   optional plain-text JSON history live under
   `~/Library/Application Support/OpenVoiceKey/`. The files are local and
   unencrypted by the app. System backups may include them.
-- History defaults to seven days and at most 500 transcripts. In **Privacy** choose Off, 1, 7 or 30 days. Expiration runs at launch, on wake, when saving, and every
+- History defaults to seven days and at most 500 transcripts. In **Settings → Privacy** choose Off, 1, 7 or 30 days. Expiration runs at launch, on wake, when saving, and every
   15 minutes while open. Off clears saved history and keeps the latest result
   and any second clipboard result in memory until replaced, cleared or quit.
 - **Copy**, **Copy summary**, **System clipboard** and **Insert and copy** replace the Mac
@@ -260,7 +300,7 @@ The model stays warm for two minutes after use.
   Other apps and clipboard managers may retain copies even after history is
   cleared. Turn off ⌘V to use only direct insertion.
 
-**Privacy → Preview support summary** shows version, OS, model, an optional
+**Settings → Privacy → Preview support summary** shows version, OS, model, an optional
 recognition time and status categories. Review before copying. Nothing is sent.
 See [support and safe reporting](docs/RELEASE.md#support).
 

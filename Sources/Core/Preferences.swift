@@ -13,9 +13,9 @@ enum Destination: String, Codable, CaseIterable {
         switch self {
         case .review: return "Show the finished text for review without changing either clipboard."
         case .cursor: return "Switch apps while speaking. Stop in the text field where you want the result."
-        case .clipboard: return "Replace the Mac clipboard after each dictation. Paste with ⌘V. Clipboard managers and other devices may receive it."
-        case .secondary: return "Keep one result in memory until replaced, cleared, expired or quit. Insert it from the menu bar or copy it manually. ⌘V is unchanged."
-        case .both: return "Paste where you stop and keep a copy on the Mac clipboard. Clipboard managers and other devices may receive it."
+        case .clipboard: return "Replaces the clipboard. Clipboard managers and other devices may receive it."
+        case .secondary: return "One result in memory. Insert or copy from the menu bar."
+        case .both: return "Keeps a copy. Clipboard managers and other devices may receive it."
         }
     }
 }

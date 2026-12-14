@@ -1,12 +1,18 @@
 # Mac installation and recovery
 
-**Status · 0.10.1 (14) is a local rehearsal.** The public preview is older. The rehearsal is ad hoc signed. No public distribution or broad editor compatibility claim is approved.
+**Status · 0.11.0 (15) is a local rehearsal.** The public preview is older. The rehearsal is ad hoc signed. No public distribution or broad editor compatibility claim is approved.
+
+## What changed
+
+The sidebar keeps Dictate, History, Dictionary, Models and Settings. Setup is visible until ready and remains available from Settings. Prompts live in Models. General includes shortcut and output.
+
+Natural replaces the Light label and adds local punctuation and sentence joins. Faithful and Spelling stay available. See [cleanup examples and cursor privacy](../README.md#choose-the-right-level-of-cleanup). A typed-text check is optional and disabled by default.
 
 ## Install and update
 
 Use a Developer ID signed and notarized download when the maintainer publishes one. Compare its SHA-256 against the published release. Expand the ZIP, move OpenVoiceKey into Applications and launch that copy from Finder. If Gatekeeper blocks the app, stop and report the build and download source. Do not turn off Gatekeeper. Allow microphone input only when ready to dictate. Choose Review for manual use, or allow Accessibility for insertion. Listening to Right Option and writing to another app require separate checks. No screen permission is required.
 
-Before upgrading, finish or discard the current take, quit the app from the menu bar and retain the prior verified download. Back up the OpenVoiceKey folder using Privacy → Show local storage in Finder. Treat the backup as sensitive plain text. Install the replacement in the same location. Check Setup, dictionary, model, output and retention before speaking. Confirm that the app can open offline after installing a local model. Catalog checks update the list of models only. App updates are manual.
+Before upgrading, finish or discard the current take, quit the app from the menu bar and retain the prior verified download. Back up the OpenVoiceKey folder using Settings → Privacy → Show local storage in Finder. Treat the backup as sensitive plain text. Install the replacement in the same location. Check Setup, dictionary, model, output and retention before speaking. Confirm that the app can open offline after installing a local model. Catalog checks update the list of models only. App updates are manual.
 
 Use a single copy at a time. Development and release have separate bundle identifiers but share the local data folder. A development build or a switch in signing identity may require new approvals. The presence of the app name in Settings alone does not prove the current copy has access.
 
@@ -24,7 +30,7 @@ Apple silicon and macOS 14 or newer are the build target. AppKit and an isolated
 
 ## Support
 
-Report a non-sensitive [issue on GitHub](https://github.com/grundexco/openvoicekey/issues). Use invented examples only. Privacy → Preview support summary shows the full optional summary before copying. It is never automatically uploaded. Security reports should use the repository’s private vulnerability reporting channel if available. If it is unavailable, ask the maintainer for a private contact without posting details. A confirmed private channel is required before launch.
+Report a non-sensitive [issue on GitHub](https://github.com/grundexco/openvoicekey/issues). Use invented examples only. Settings → Privacy → Preview support summary shows the full optional summary before copying. It is never automatically uploaded. Security reports should use the repository’s private vulnerability reporting channel if available. If it is unavailable, ask the maintainer for a private contact without posting details. A confirmed private channel is required before launch.
 
 ## Rollback and removal
 

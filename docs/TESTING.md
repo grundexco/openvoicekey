@@ -2,6 +2,14 @@
 
 Use test-owned data only. Keep logs, audio, API keys, screenshots of personal work and real editor content out of Git. Use a new local macOS account on a test Mac for external integration. Before recording, describe the microphone indicator, retention choice and destination. No live cloud calls are needed.
 
+## Formatting and navigation
+
+Use the examples in [FormattingTests](../Tests/FormattingTests.swift) to compare Natural and Faithful. In Dictionary try a list, a multi-part instruction, a correction and a command. Disable optional editing. Use three takes in a disposable document. Start with “Please check whether.”, then “The café opens.” and “The door is blue.” Verify one joined phrase and a new sentence, unchanged adjacent text, and standalone entries in History. With Insert and copy check the leading space. Repeat after moving the cursor, switching field or window, changing the destination, cancelling, choosing Faithful and waiting 90 seconds.
+
+With Adapt to typed text off, typing text first should leave the dictated capitalization alone. Enable it only in the disposable profile. Check spaces, line breaks, punctuation on the right, protected fields, unsupported editors, unavailable ranges and a moved caret. No field text belongs in logs, model requests or history.
+
+Check the five everyday sidebar actions, the conditional Setup entry, Settings → Setup, the Command-comma shortcut, General, Indicator, Sounds, Privacy, History retention and Models → Prompts. Check the centered record button before the first result and the compact controls afterwards. Confirm light and dark at 804 × 592 and 912 × 654. The scored benchmark uses Faithful for raw recognition. The 500 additional endurance cycles use Natural.
+
 ## Reproducible checks
 
 Build from a clean tree on Apple silicon. Record Git SHA, build number, machine, OS, SDK, dependencies, version, archive SHA-256 and model checksum. Rebuild before testing. Use one compiler job at a time.

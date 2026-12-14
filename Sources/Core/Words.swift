@@ -12,14 +12,7 @@ enum Words {
                   let value = parts.last, !value.isEmpty, value.count <= 120, parts.count <= 2 else { continue }
             replacements[term.lowercased()] = value
         }
-        if mode == .light {
-            // Preserve acronyms (UM), hyphenated words, and quoted examples.
-            text = text.replacingOccurrences(of: #",\s*(?:[Uu]m+|[Uu]h+),\s+"#, with: " ", options: .regularExpression)
-            text = text.replacingOccurrences(of: #"(?<![\w/@.'“"‘-])(?:[Uu]m+|[Uu]h+)(?:,?\h+|(?=[.!?]?$))"#,
-                                              with: "", options: .regularExpression)
-            text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if text.rangeOfCharacter(from: .alphanumerics) == nil { return "" }
-        }
+        if mode == .light { text = NaturalText.trimFillers(text) }
         let names = replacements.keys.sorted { $0.count > $1.count }.map(NSRegularExpression.escapedPattern)
         if !names.isEmpty, let regex = try? NSRegularExpression(
             pattern: #"(?<![\w@./-])(?:"# + names.joined(separator: "|") + #")(?![\w@/-]|\.\w)"#,
@@ -32,12 +25,7 @@ enum Words {
             }
             text = string as String
         }
-        if mode == .light, let first = text.first, first.isLowercase,
-           !replacements.values.contains(where: { text.hasPrefix($0) }),
-           let word = text.split(whereSeparator: \.isWhitespace).first, !word.contains("@"),
-           !word.contains("/"), !word.dropLast().contains("."), !word.dropFirst().contains(where: \.isUppercase) {
-            text = first.uppercased() + text.dropFirst()
-        }
-        return text
+        guard mode == .light else { return text }
+        return NaturalText.format(text, protected: NaturalText.protectedWords(Array(replacements.values)))
     }
 }

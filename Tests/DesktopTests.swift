@@ -3,7 +3,67 @@ import AVFoundation
 import Foundation
 
 @main struct DesktopTests {
+    @MainActor static func testContinuations() throws {
+        func place(_ offset: Int, _ pid: pid_t = 4, _ window: String = "A", _ field: String = "B") -> TextPosition {
+            TextPosition(pid: pid, window: window as NSString, field: field as NSString, offset: offset)
+        }
+        let t = ContinuousClock.now
+        let payload = "For 🎙 please check whether"
+        let next = 9 + payload.utf16.count
+        let last = LastInsertion(point: place(9), payload: payload, now: t)!
+        let point = place(next)
+        precondition(last.context(at: point, now: t.advanced(by: .seconds(89))) != nil)
+        precondition(last.context(at: point, now: t.advanced(by: .seconds(90))) == nil)
+        precondition(LastInsertion(point: place(Int.max), payload: "oops") == nil)
+        var reads = 0
+        var valid = true
+        var target = InsertionTarget(matches: { valid }, direct: { _ in .success }, paste: { false },
+            position: point, nearby: { reads += 1; return WritingBoundary.classify(left: "go ", right: ".") })
+        var prefs = Settings()
+        precondition(prefs.cleanup == .light && !prefs.useNearbyText && !prefs.prompt.wantsEditing)
+        let cases = [("The status", " the status"), ("And next", " and next"), ("I agree", " I agree"),
+                     ("I’m ready", " I’m ready"), ("GitHub", " GitHub"), ("iOS", " iOS"),
+                     ("Maya", " Maya"), ("May", " May"), ("API", " API"), ("10 minutes", " 10 minutes"),
+                     ("Élodie", " Élodie"), ("$15", " $15"), ("git status", " git status"),
+                     ("OpenAI", " OpenAI"), ("Don't send it.", " don't send it."), ("Open the file", " open the file")]
+        for (input, expected) in cases {
+            let got = target.formatted(input, settings: prefs, previous: last)
+            guard got == expected else { throw Problem("Unexpected join \(input.debugDescription) → \(got.debugDescription)") }
+        }
+        prefs.lexicon = "the => The"
+        precondition(target.formatted("The Orchard", settings: prefs, previous: last) == " The Orchard")
+        prefs.lexicon = ""
+        for other in [place(next-1), place(next+1), place(next, 7), place(next,4,"X"), place(next,4,"A","Y")] {
+            target.position = other
+            precondition(target.formatted("The book", settings: prefs, previous: last) == "The book")
+        }
+        target.position = point
+        precondition(reads == 0)
+        prefs.useNearbyText = true
+        let restored = try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(prefs))
+        precondition(restored.useNearbyText)
+        for output in Destination.allCases {
+            prefs.output = output
+            let got = target.formatted("The book.", settings: prefs, previous: nil)
+            precondition(got == (output.inserts ? "the book" : "The book."))
+        }
+        prefs.output = .cursor
+        for mode in [Cleanup.faithful, .spelling] {
+            prefs.cleanup = mode
+            precondition(target.formatted("The book.", settings: prefs, previous: last) == "The book.")
+        }
+        prefs.cleanup = .light
+        prefs.prompt = PromptOptions(edit: true, instructions: "User instructions")
+        precondition(target.formatted("The book.", settings: prefs, previous: last) == "The book.")
+        prefs.prompt = PromptOptions()
+        valid = false
+        precondition(target.formatted("The book.", settings: prefs, previous: last) == "The book.")
+        precondition(reads == 2)
+        print("PASS · matching app, field, window, UTF-16 caret, expiry, case, optional reads and output isolation")
+    }
+
     @MainActor static func main() async throws {
+        try testContinuations()
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         _ = board.setString("Private fixture", forType: .string)

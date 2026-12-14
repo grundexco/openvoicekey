@@ -407,7 +407,8 @@ final class Shortcut {
     }
 }
 
-// Only the requested transcript goes to the target. Never read field contents.
+// Target validation uses metadata only. The optional punctuation check below
+// is a separate post-recognition step and never requests the whole field.
 private struct Cursor {
     let pid: pid_t
     let window: AXUIElement?
@@ -490,6 +491,26 @@ private struct Cursor {
         return Self(pid: pid, window: window, element: field, offset: selection.location, writable: direct)
     }
 
+    @MainActor func nearbyBoundary() -> WritingBoundary? {
+        // Never fall back to AXValue, selected text, copying or screenshots.
+        guard matches(), let count = Self.attribute(element, kAXNumberOfCharactersAttribute) as? NSNumber,
+              offset <= count.intValue else { return nil }
+        func snippet(_ location: Int, _ length: Int) -> String? {
+            if length == 0 { return "" }
+            var range = CFRange(location: location, length: length)
+            var value: CFTypeRef?
+            guard let parameter = AXValueCreate(.cfRange, &range),
+                  AXUIElementCopyParameterizedAttributeValue(element, kAXStringForRangeParameterizedAttribute as CFString,
+                                                            parameter, &value) == .success,
+                  let text = value as? String, text.utf16.count == length, !text.contains("�") else { return nil }
+            return text
+        }
+        let length = min(3, offset)
+        guard let left = snippet(offset - length, length),
+              let right = snippet(offset, offset == count.intValue ? 0 : 1) else { return nil }
+        return WritingBoundary.classify(left: left, right: right)
+    }
+
     @MainActor func matches() -> Bool {
         var expected = window
         var rejected = false
@@ -500,12 +521,58 @@ private struct Cursor {
     }
 }
 
+// Correlate only the immediately preceding take, without retaining a draft,
+// a transcript or a reader closure. AX offsets count UTF-16 code units.
+struct TextPosition: Equatable {
+    let pid: pid_t
+    let window: CFTypeRef
+    let field: CFTypeRef
+    let offset: Int
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.pid == rhs.pid && lhs.offset == rhs.offset &&
+            CFEqual(lhs.window, rhs.window) && CFEqual(lhs.field, rhs.field)
+    }
+
+    func after(_ text: String) -> TextPosition? {
+        let (end, overflow) = offset.addingReportingOverflow(text.utf16.count)
+        guard !overflow, offset >= 0 else { return nil }
+        return Self(pid: pid, window: window, field: field, offset: end)
+    }
+}
+
+struct LastInsertion {
+    let next: TextPosition
+    let boundary: WritingBoundary
+    let expires: ContinuousClock.Instant
+    init?(point: TextPosition?, payload: String, now: ContinuousClock.Instant = .now) {
+        guard let next = point?.after(payload), let boundary = WritingBoundary.classify(left: payload) else { return nil }
+        self.next = next
+        self.boundary = boundary
+        expires = now.advanced(by: .seconds(90))
+    }
+    func context(at point: TextPosition?, now: ContinuousClock.Instant = .now) -> WritingBoundary? {
+        now < expires && next == point ? boundary : nil
+    }
+}
+
 @MainActor struct InsertionTarget {
     enum Outcome { case inserted, pasteSent, blocked }
     var matches: () -> Bool
     var direct: (String) -> AXError
     var paste: () -> Bool
     var isWebEditor = false
+    var position: TextPosition?
+    var nearby: (() -> WritingBoundary?)?
+
+    func formatted(_ text: String, settings: Settings, previous: LastInsertion?) -> String {
+        guard settings.cleanup == .light, !settings.prompt.wantsEditing, settings.output.inserts,
+              let position, matches() else { return text }
+        let prior = previous?.context(at: position)
+        let boundary = settings.useNearbyText ? (nearby?() ?? prior) : prior
+        let fragment = NaturalText.insertionFragment(text)
+        return boundary?.joining(fragment, dictionary: settings.lexicon) ?? fragment
+    }
 
     static func accepts(role: String, subrole: String?, protected: Bool, disabled: Bool,
                         editable: Bool?, selection: CFRange) -> Bool {
@@ -540,7 +607,9 @@ private struct Cursor {
             down.postToPid(cursor.pid)
             up.postToPid(cursor.pid)
             return true
-        }, isWebEditor: allowPaste && cursor.isWebEditor)
+        }, isWebEditor: allowPaste && cursor.isWebEditor,
+            position: cursor.window.map { TextPosition(pid: cursor.pid, window: $0, field: cursor.element, offset: cursor.offset) },
+            nearby: { cursor.nearbyBoundary() })
     }
 
     func insert(_ text: String, fallback: Bool, board: NSPasteboard, copiedAt: Int? = nil) -> Outcome {
