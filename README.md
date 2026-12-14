@@ -16,7 +16,7 @@ offline with Whisper or bring your own OpenAI or Google API key.
 ## Get started
 
 The Mac preview requires macOS 14 or later on Apple silicon.
-The download above is 0.4.0. This checkout and its synthetic screenshots are 0.10.0 (build 13), a local rehearsal for 1.0. See [known limitations and recovery](docs/RELEASE.md).
+The download above is 0.4.0. This checkout and its synthetic screenshots are 0.10.1 (build 14), a local rehearsal for 1.0. See [known limitations and recovery](docs/RELEASE.md).
 The ZIP is ad hoc signed and has no Apple notarization. macOS may prevent a
 downloaded build from opening. You can also build it locally with the steps below.
 
@@ -129,11 +129,15 @@ housing while you speak. Each style shows elapsed time and voice levels
 together. The red button stops recording and transcribes the take. Press
 Esc twice or choose **Cancel dictation** from the menu bar to discard it.
 Choose **Show preview** to try the animation with the microphone off.
+Under **Below the notch**, choose **Center** to join the camera housing
+or **Left** or **Right** to sit beside it, just below the menu bar.
+On displays without a camera cutout, the panel opens from the menu bar.
 
 ![Notch recording indicator during a simulated take](docs/notch.png)
 
-Waveform shows recent levels. Compact keeps a shorter waveform beside the
-timer. Level meter shows the current amplitude as a row of rising bars. Floating indicators use Liquid Glass on macOS 26. To reposition
+Waveform shows recent levels. Compact shortens the panel and the waveform
+while keeping the timer and Stop button. Level meter shows the current
+amplitude as a row of rising bars. Floating indicators use Liquid Glass on macOS 26. To reposition
 one, choose **Custom** and drag it during preview. The indicator stays
 fixed during recording and respects Reduce Motion and Reduce Transparency.
 
@@ -297,7 +301,7 @@ source, verifies its checksum, and links it into the Swift app. Models are separ
 | `bash Scripts/smoke.sh` | Runs the built app with isolated test data, renders each page and indicator, and checks the Dock, menu commands and example status item positions, a two-tap Right Option session, permission fixtures, offscreen notch transitions, local OCR on generated text, isolated clipboards, Whisper into an AppKit text view, focus loss, dictionary, menu and deletion |
 | `bash Scripts/smoke.sh --render-states` | Checks 34 synthetic states at two window sizes in light and dark mode under `.build/smoke` |
 | `bash Scripts/smoke.sh --check-window` | Closes the main window twice and checks a local menu fixture, shortcut handling and Dock restoration |
-| `bash Scripts/smoke.sh --check-panel` | Measures the top edge, frame progression and retraction during preview and a simulated Compact take. Reports access status without requesting permission |
+| `bash Scripts/smoke.sh --check-panel` | Checks the camera seam, timer, levels and Stop across nine docked layouts. Measures the reveal and retraction with a simulated Compact take. Reports access status without requesting permission |
 | `bash Scripts/package.sh` | Rebuilds, runs the app test, packages a ZIP with a SHA-256 checksum, verifies the icon and eighteen sounds and launches the extracted copy |
 
 The tests use generated speech and never request microphone or Accessibility

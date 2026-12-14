@@ -26,6 +26,12 @@ Only with existing Accessibility and event posting access, run the disposable in
 
     bash Scripts/test-delivery.sh
 
+## Camera and desktop check
+
+Use **Indicator → Below the notch → Show preview** with the microphone off. On a notched Mac, use a light menu background. Check both sides of the camera as the preview opens and closes. The sides should stay continuous, with no light wedges or step at the menu bar. Open Mission Control, show the desktop and switch Spaces. Check that the indicator stays anchored and never takes keyboard focus. Try Left, Center and Right with all three styles. Check that the timer, levels and single Stop control remain visible below the camera. Repeat with Reduce Motion, a side Dock, scaled display mode, a full-screen test window and a flat external display.
+
+The automated panel check samples the test view’s own pixels, panel coordinates, collection behavior and animation. It cannot see the physical cutout or verify a real Mission Control gesture. Record these separately.
+
 ## Physical editor matrix
 
 Use both macOS 14 on an older supported Apple silicon Mac and current macOS on the reference Mac. Identify each machine by model family only. Keep the following sheet per OS. Count every first attempt, including safe fallback. A failure remains in the denominator even if a retry works. Repeat the matrix on the final signed archive.

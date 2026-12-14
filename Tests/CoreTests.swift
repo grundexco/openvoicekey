@@ -79,11 +79,12 @@ import Foundation
             precondition(!badge.canDrag(preview: false))
             precondition(badge.canDrag(preview: true) == (anchor == .custom))
         }
+        indicatorSeams()
         let point = IndicatorOptions().origin(size: CGSize(width: 256, height: 50),
             visible: CGRect(x: 80, y: 0, width: 1976, height: 1290), safeTop: 1291, notchCenter: 1028)
         precondition(point.x + 128 == 1028 && point.y + 50 == 1291)
         var options = try JSONDecoder().decode(IndicatorOptions.self, from: Data(#"{"position":"Below the notch","style":"Compact","x":0.5,"y":0.5}"#.utf8))
-        precondition(options.menuIcon == .waveform && options.style == .minimal)
+        precondition(options.menuIcon == .waveform && options.style == .minimal && options.alignment == .center)
         for icon in MenuIcon.allCases {
             options.menuIcon = icon
             let decoded = try JSONDecoder().decode(IndicatorOptions.self, from: JSONEncoder().encode(options))
@@ -100,6 +101,64 @@ import Foundation
         precondition(restored.profile == .glass && restored == oldSound)
         try preferences()
         print("PASS · retention, cleanup, dictionary, 100 session cycles, catalog, hashes, WAV & cloud fixtures")
+    }
+
+    static func indicatorSeams() {
+        // A panel starting exactly at the lower safe-area boundary leaks the two
+        // curved corners of the physical camera housing against light menus.
+        let visible = CGRect(x: 80, y: 81, width: 1976, height: 1209)
+        let housing = CGRect(x: 918, y: 1291, width: 220, height: 38)
+        var options = IndicatorOptions()
+        func layout(_ camera: CGRect?, _ message: Bool = false) -> IndicatorLayout {
+            options.layout(visible: visible, safeTop: 1291, camera: camera, message: message)
+        }
+        for style in BadgeStyle.allCases {
+            options.style = style
+            for position in BadgePosition.allCases {
+                options.position = position
+                for message in [false, true] {
+                    let badge = layout(housing, message)
+                    let panel = badge.frame
+                    if position == .notch {
+                        precondition(panel.contains(CGPoint(x: 919, y: 1292)))
+                        precondition(panel.contains(CGPoint(x: 1137, y: 1292)))
+                        precondition(panel.intersection(housing) == housing)
+                        precondition(panel.minX == housing.minX && panel.maxX == housing.maxX)
+                        precondition(panel.maxY - badge.overlap == 1291)
+                    } else {
+                        precondition(badge.overlap == 0 && panel.maxY <= 1291)
+                    }
+                    if position == .notch {
+                        precondition(badge.controls.height == (style == .minimal && !message ? 30 : 38))
+                        precondition(panel.minY + badge.controls.height == 1291)
+                    }
+                    let flat = layout(nil, message)
+                    precondition(flat.overlap == 0 && flat.frame.maxY <= 1291)
+                }
+            }
+        }
+        options.position = .notch
+        for alignment in [NotchAlignment.left, .right] {
+            options.alignment = alignment
+            let side = layout(housing)
+            precondition(side.overlap == 0 && side.frame.maxY == 1291 && side.frame.size == CGSize(width: 152, height: 30))
+            precondition(alignment == .left ? side.frame.maxX == 908 : side.frame.minX == 1148)
+            let note = layout(housing, true)
+            precondition(note.frame.width == 220 && note.frame.maxY == 1291)
+            let saved = try! JSONEncoder().encode(options)
+            precondition((try! JSONDecoder().decode(IndicatorOptions.self, from: saved)).alignment == alignment)
+        }
+        options.alignment = .center
+        let external = CGRect(x: -1640, y: -340, width: 1600, height: 1190)
+        let scaled = CGRect(x: -932.5, y: 851, width: 185, height: 32)
+        let second = options.layout(visible: external, safeTop: 851, camera: scaled, message: false)
+        precondition(second.frame.minX == -932.5 && second.frame.maxX == -747.5)
+        precondition(second.frame.maxY == 883 && second.overlap == 32)
+        for invalid in [CGRect.zero, CGRect(x: 500, y: 1291, width: 500, height: 38),
+                        CGRect(x: 910, y: 0, width: 220, height: 38)] {
+            precondition(layout(invalid).overlap == 0)
+        }
+        print("PASS · camera corner coverage, controls below hardware, side positions, Compact and flat displays")
     }
 
     static func preferences() throws {

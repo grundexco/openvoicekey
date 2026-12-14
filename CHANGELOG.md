@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.1 · Build 14 · Unreleased Mac rehearsal
+
+- Extend the black recording panel into the camera cutout so the rounded corners meet a continuous edge. Keep the controls below the camera and mark the panel stationary during Mission Control.
+- Choose Left, Center or Right in Indicator. Compact uses a 30-point row and a shorter waveform. Existing preferences default to Center.
+- Check nine rendered layouts, the camera seam, Retina coordinates, preview animation and upgrades with the new preference. The physical bezel and desktop gestures still need human verification.
+
 ## 0.10.0 · Build 13 · Unreleased Mac rehearsal
 
 - Keep a newer clipboard copy when dictation finishes, and retain a manual recovery path after editing failure or timeout.

@@ -25,6 +25,18 @@ enum BadgePosition: String, CaseIterable, Codable {
     case bottomLeft = "Bottom left", bottom = "Bottom center", bottomRight = "Bottom right", custom = "Custom"
 }
 
+enum NotchAlignment: String, CaseIterable, Codable {
+    case left = "Left", center = "Center", right = "Right"
+}
+
+struct IndicatorLayout: Equatable {
+    let frame: CGRect
+    // This part of the panel paints only the footprint of the camera housing.
+    // All content, including click targets, stays in the row below it.
+    let overlap: CGFloat
+    var controls: CGSize { CGSize(width: frame.width, height: frame.height - overlap) }
+}
+
 enum MenuIcon: String, CaseIterable, Codable {
     case waveform = "Waveform", microphone = "Microphone", key = "Key", bubble = "Speech"
 }
@@ -35,6 +47,12 @@ enum BadgeStyle: String, CaseIterable, Codable {
 
 struct IndicatorOptions: Codable, Equatable {
     var position = BadgePosition.notch
+    // Keep the existing position value readable by older versions.
+    private var savedAlignment: NotchAlignment?
+    var alignment: NotchAlignment {
+        get { savedAlignment ?? .center }
+        set { savedAlignment = newValue == .center ? nil : newValue }
+    }
     func canDrag(preview: Bool) -> Bool { preview && position == .custom }
     var style = BadgeStyle.waveform
     private var savedIcon: MenuIcon?
@@ -45,6 +63,38 @@ struct IndicatorOptions: Codable, Equatable {
     var x = 0.5
     var y = 0.5
     var displayID: UInt32?
+
+    func layout(visible: CGRect, safeTop: CGFloat, camera: CGRect?, screenCenter: CGFloat? = nil,
+                message: Bool) -> IndicatorLayout {
+        let compact = style == .minimal && !message
+        guard position == .notch else {
+            let size = CGSize(width: compact ? 190 : 250, height: 46)
+            let point = origin(size: size, visible: visible, safeTop: safeTop)
+            return IndicatorLayout(frame: CGRect(origin: point, size: size).integral, overlap: 0)
+        }
+        // Never paint into either of the menu regions. With incomplete screen
+        // geometry (or on a flat display) stay entirely below the menu bar.
+        let housing = camera.flatMap { rect -> CGRect? in
+            guard rect.minY == safeTop, (168...320).contains(rect.width),
+                  rect.height > 0, rect.height <= 80 else { return nil }
+            return rect
+        }
+        let center = housing?.midX ?? screenCenter ?? visible.midX
+        let height: CGFloat = compact ? 30 : 38
+        let width = housing?.width ?? 220
+        let sideWidth: CGFloat = message ? 220 : (compact ? 152 : 192)
+        let offset = (width + sideWidth) / 2 + 10
+        let sideCenter = center + (alignment == .left ? -offset : offset)
+        let fits = sideCenter - sideWidth / 2 >= visible.minX && sideCenter + sideWidth / 2 <= visible.maxX
+        let side = alignment != .center && fits
+        let size = CGSize(width: side ? sideWidth : width, height: height)
+        let point = origin(size: size, visible: visible, safeTop: safeTop, notchCenter: side ? sideCenter : center)
+        let overlap: CGFloat = side ? 0 : housing?.height ?? 0
+        // Avoid CGRect.integral here. Rounding outwards can expose a one-pixel
+        // ledge on each side of a half-point cutout on a Retina display.
+        let frame = CGRect(origin: point, size: CGSize(width: size.width, height: height + overlap))
+        return IndicatorLayout(frame: frame, overlap: overlap)
+    }
 
     func origin(size: CGSize, visible: CGRect, safeTop: CGFloat, notchCenter: CGFloat? = nil) -> CGPoint {
         let inset: CGFloat = 16

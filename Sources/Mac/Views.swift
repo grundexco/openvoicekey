@@ -959,7 +959,32 @@ struct MainView: View {
                 ZStack {
                     RoundedRectangle(cornerRadius: 12).fill(Color.secondary.opacity(0.08))
                     RoundedRectangle(cornerRadius: 12).stroke(stroke)
-                    VStack(spacing: 28) {
+                    VStack(spacing: 12) {
+                        Button {
+                            app.update(\.badge.position, BadgePosition.notch)
+                            app.preview(true)
+                        } label: {
+                            let selected = app.settings.badge.position == .notch
+                            let alignment = app.settings.badge.alignment
+                            let offset: CGFloat = alignment == .center ? 0 : (alignment == .left ? -68 : 68)
+                            ZStack(alignment: .top) {
+                                UnevenRoundedRectangle(bottomLeadingRadius: 5, bottomTrailingRadius: 5)
+                                    .fill(.black).frame(width: 68, height: selected && alignment == .center ? 25 : 11)
+                                if selected {
+                                    let bars: [CGFloat] = [3, 6, 9, 5, 8, 4, 3]
+                                    HStack(spacing: 2) {
+                                        ForEach(bars.indices, id: \.self) { index in
+                                            Capsule().fill(OVKTheme.amber).frame(width: 2, height: bars[index])
+                                        }
+                                    }
+                                    .frame(width: alignment == .center ? 68 : 60, height: 15)
+                                    .background(.black, in: UnevenRoundedRectangle(bottomLeadingRadius: 5, bottomTrailingRadius: 5))
+                                    .offset(x: offset, y: 10)
+                                }
+                            }.frame(width: 208, height: 26, alignment: .top).contentShape(Rectangle())
+                        }.buttonStyle(.plain).help("Below the notch").accessibilityLabel("Below the notch")
+                            .accessibilityAddTraits(app.settings.badge.position == .notch ? .isSelected : [])
+
                         ForEach([[BadgePosition.topLeft, .top, .topRight], [.bottomLeft, .bottom, .bottomRight]], id: \.self) { row in
                             HStack {
                                 ForEach(row, id: \.self) { position in
@@ -973,14 +998,15 @@ struct MainView: View {
                                 }
                             }
                         }
-                    }.padding(.horizontal, 10)
-                    Button("Below notch") {
-                        app.update(\.badge.position, BadgePosition.notch)
-                        app.preview(true)
-                    }.buttonStyle(.plain).font(.caption.bold()).foregroundStyle(app.settings.badge.position == .notch ? accent : theme.secondary)
+                    }.padding(.horizontal, 10).frame(maxHeight: .infinity, alignment: .top)
                 }.frame(height: 108)
                 Picker("Position", selection: app.binding(\.badge.position)) {
                     ForEach(BadgePosition.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                if app.settings.badge.position == .notch {
+                    Picker("Alignment", selection: app.binding(\.badge.alignment)) {
+                        ForEach(NotchAlignment.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.pickerStyle(.segmented).help("Extend the camera housing or place the indicator just to either side below the menu bar.")
                 }
                 Picker("Style", selection: app.binding(\.badge.style)) {
                     ForEach(BadgeStyle.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -991,7 +1017,9 @@ struct MainView: View {
                         .buttonStyle(.borderedProminent)
                     Text("No microphone required.").foregroundStyle(theme.secondary)
                 }
-                Text("To move the indicator, select Custom and drag it during preview. It stays locked while you dictate.")
+                Text(app.settings.badge.position == .notch ?
+                     "Center extends the notch. Left and Right sit beside it, just below the menu bar." :
+                     "To move the indicator, select Custom and drag it during preview. It stays locked while you dictate.")
                     .foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
             }.card()
             HStack {

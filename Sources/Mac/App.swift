@@ -198,7 +198,7 @@ import SwiftUI
         badge.animationBehavior = .none
         badge.hidesOnDeactivate = false
         badge.level = .statusBar
-        badge.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        badge.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
         badge.isMovable = false
         badge.isMovableByWindowBackground = false
         badge.contentView = motion.host(RecordingBadge(app: app, display: display))
@@ -370,17 +370,20 @@ import SwiftUI
         guard let screen = customScreen ?? activeScreen ?? NSScreen.main ?? NSScreen.screens.first else { return }
         activeScreen = screen
         let safeTop = screen.safeAreaInsets.top > 0 ? screen.frame.maxY - screen.safeAreaInsets.top : screen.visibleFrame.maxY
-        let center, width: CGFloat
-        if let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
-            center = (left.maxX + right.minX) / 2
-            width = min(300, max(202, right.minX - left.maxX))
-        } else { center = screen.frame.midX; width = 220 }
-        if display.notchWidth != width { display.notchWidth = width }
-        let size = RecordingBadge.size(for: options, message: app.badgeMessage != nil, notchWidth: width)
-        let point = options.origin(size: size, visible: screen.visibleFrame, safeTop: safeTop, notchCenter: center)
-        let frame = NSRect(origin: point, size: size).integral
-        if isSelfTest && !animateTestTake { badge.setFrame(frame, display: false); return }
-        motion.show(badge, at: frame, animated: options.position == .notch)
+        var camera: CGRect?
+        if screen.safeAreaInsets.top > 0, let left = screen.auxiliaryTopLeftArea,
+           let right = screen.auxiliaryTopRightArea, right.minX > left.maxX {
+            camera = CGRect(x: left.maxX, y: safeTop, width: right.minX - left.maxX, height: screen.safeAreaInsets.top)
+        }
+        let layout = options.layout(visible: screen.visibleFrame, safeTop: safeTop, camera: camera,
+                                    screenCenter: screen.frame.midX, message: app.badgeMessage != nil)
+        if display.layout != layout { display.layout = layout }
+        // A gap between the two menu regions is the only place the panel can
+        // extend above the safe boundary. Do not cover any menu items.
+        let level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + (layout.overlap > 0 ? 1 : 0))
+        if badge.level != level { badge.level = level }
+        if isSelfTest && !animateTestTake { badge.setFrame(layout.frame, display: false); return }
+        motion.show(badge, at: layout, animated: options.position == .notch)
     }
 
     private func present() {
@@ -465,21 +468,63 @@ import SwiftUI
         print("PASS · four menu icon choices applied in place")
         try await Task.sleep(for: .milliseconds(100))
         app.preview(true)
-        for style in BadgeStyle.allCases {
-            app.update(\.badge.style, style)
-            try await Task.sleep(for: .milliseconds(95))
-            guard app.previewing, let content = badge.contentView, let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) else {
-                throw Problem("Recording preview did not render.")
+        for alignment in NotchAlignment.allCases {
+            app.update(\.badge.alignment, alignment)
+            for style in BadgeStyle.allCases {
+                app.update(\.badge.style, style)
+                try await Task.sleep(for: .milliseconds(95))
+                let layout = display.layout
+                guard app.previewing, display.options.alignment == alignment, badge.frame == layout.frame,
+                      let content = badge.contentView, let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) else {
+                    throw Problem("Recording preview did not render.")
+                }
+                content.cacheDisplay(in: content.bounds, to: bitmap)
+                let prefix = alignment == .center ? "" : alignment.rawValue + "-"
+                try bitmap.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent(prefix + style.rawValue + ".png"))
+                // Inspect only this test view's backing pixels. A square panel
+                // starting at the safe edge passes size checks but leaks both
+                // rounded corners of the hardware into a light menu bar.
+                let scale = CGFloat(bitmap.pixelsHigh) / content.bounds.height
+                let seam = Int((layout.overlap * scale).rounded())
+                if alignment == .center, let screen = activeScreen, let left = screen.auxiliaryTopLeftArea,
+                   let right = screen.auxiliaryTopRightArea, (168...320).contains(right.minX - left.maxX),
+                   screen.safeAreaInsets.top > 0 {
+                    guard layout.overlap == screen.safeAreaInsets.top, badge.frame.maxY == screen.frame.maxY,
+                          badge.frame.minX == left.maxX, badge.frame.maxX == right.minX,
+                          badge.level.rawValue > NSWindow.Level.statusBar.rawValue else {
+                        throw Problem("Camera seam or menu bar overlap.")
+                    }
+                }
+                for y in 0..<(seam + 1) {
+                    for x in [1, bitmap.pixelsWide / 2, bitmap.pixelsWide - 2] {
+                        guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+                              c.alphaComponent > 0.99, max(c.redComponent, c.greenComponent, c.blueComponent) < 0.01 else {
+                            throw Problem("Gap in the black camera extension at \(x), \(y).")
+                        }
+                    }
+                }
+                let mid = (seam + bitmap.pixelsHigh) / 2
+                var timer = false, levels = false, stop = false
+                for x in 0..<bitmap.pixelsWide {
+                    guard let c = bitmap.colorAt(x: x, y: mid)?.usingColorSpace(.deviceRGB) else { continue }
+                    if min(c.redComponent, c.greenComponent, c.blueComponent) > 0.7 {
+                        if x < bitmap.pixelsWide / 3 { timer = true }
+                        if abs(x - bitmap.pixelsWide / 2) < bitmap.pixelsWide / 5 { levels = true }
+                    }
+                    if x > bitmap.pixelsWide * 2 / 3 && c.redComponent > 0.8 && c.greenComponent < 0.4 { stop = true }
+                }
+                guard timer, levels, stop else { throw Problem("Missing timer, voice levels or Stop in \(prefix)\(style.rawValue).") }
             }
-            content.cacheDisplay(in: content.bounds, to: bitmap)
-            try bitmap.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent(style.rawValue + ".png"))
         }
+        app.update(\.badge.alignment, NotchAlignment.center)
+        guard badge.collectionBehavior.contains(.stationary) else { throw Problem("Panel may slide away in Mission Control.") }
+        print("PASS · nine indicator renders, opaque seam, timer, levels, Stop and stationary panel policy")
         let moves = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if CommandLine.arguments.contains("--check-panel") {
             app.update(\.badge.style, BadgeStyle.waveform)
             try await Task.sleep(for: .milliseconds(100))
-            let frame = badge.frame
-            motion.show(badge, at: frame, animated: true)
+            let frame = display.layout.frame
+            motion.show(badge, at: display.layout, animated: true)
             var steps = [CGFloat]()
             for _ in 0..<32 {
                 try await Task.sleep(for: .milliseconds(16))
@@ -491,20 +536,24 @@ import SwiftUI
             motion.hide(badge, animated: true)
             try await Task.sleep(for: .milliseconds(320))
             guard !badge.isVisible else { throw Problem("Preview failed to retract.") }
-            let moving = steps.filter { $0 > 0.05 && $0 < frame.height }
+            let moving = steps.filter { $0 > 0.05 && $0 < display.layout.controls.height }
             guard !moves || (moving.count >= 8 && zip(moving, moving.dropFirst()).allSatisfy({ $0 <= $1 + 0.5 })) else {
                 throw Problem("Unexpected preview positions: " + String(describing: steps))
             }
             print("PASS · nonactivating preview, intermediate samples", moving.count, "top", frame.maxY,
+                  "camera overlap", display.layout.overlap, "control top", frame.maxY - display.layout.overlap,
                   "center", frame.midX, "Reduce Motion", !moves)
             print("Running build can use Accessibility:", AXIsProcessTrusted(), "modifier listener access:", Shortcut.allowed)
         }
         let restingFrame = badge.frame
-        motion.show(badge, at: restingFrame, animated: true, present: false)
-        motion.show(badge, at: restingFrame, animated: true, present: false)
+        motion.show(badge, at: display.layout, animated: false, present: false)
+        guard !motion.animating, motion.shown, badge.frame == restingFrame else { throw Problem("Static reveal changed placement.") }
+        motion.hide(badge, animated: false)
+        motion.show(badge, at: display.layout, animated: true, present: false)
+        motion.show(badge, at: display.layout, animated: true, present: false)
         guard motion.shown, motion.animating == moves else { throw Problem("Notch reveal did not start.") }
         motion.hide(badge, animated: true)
-        motion.show(badge, at: restingFrame, animated: true, present: false)
+        motion.show(badge, at: display.layout, animated: true, present: false)
         try await Task.sleep(for: .milliseconds(230))
         guard motion.shown && badge.frame == restingFrame else { throw Problem("Stale hide interrupted the notch.") }
         motion.hide(badge, animated: true)
@@ -685,7 +734,7 @@ import SwiftUI
                 if let h = self.motion.visibleHeight { heights.append(h) }
                 try await Task.sleep(for: .milliseconds(9))
             }
-            let end = self.badge.frame.height
+            let end = self.display.layout.controls.height
             let moving = heights.filter { $0 > 0.05 && $0 < end - 0.05 }
             let jump = zip(heights, heights.dropFirst()).map { $1 - $0 }.max() ?? 0
             print("Compact reveal samples", moving.count, "largest step", jump, "of", end)
@@ -742,8 +791,6 @@ import SwiftUI
                         try await capture(prefix + state)
                         guard view.bounds.size == size else { throw Problem("Window size changed in " + state) }
                         if state == "Listening" || state == "ConfirmCancel", let content = badge.contentView {
-                            let size = RecordingBadge.size(for: app.settings.badge, notchWidth: display.notchWidth)
-                            badge.setContentSize(size)
                             content.layoutSubtreeIfNeeded()
                             guard let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { throw Problem("Missing badge.") }
                             content.cacheDisplay(in: content.bounds, to: bitmap)

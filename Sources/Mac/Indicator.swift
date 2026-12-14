@@ -91,7 +91,7 @@ extension NSScreen {
 // Rendering this model never reads the main window, history or transcript.
 @MainActor final class BadgeDisplay: ObservableObject {
     @Published var options = IndicatorOptions()
-    @Published var notchWidth: CGFloat = 220
+    @Published var layout = IndicatorLayout(frame: CGRect(x: 0, y: 0, width: 220, height: 38), overlap: 0)
     @Published var preview = false
     @Published var phase = Phase.idle
     @Published var status = ""
@@ -120,8 +120,8 @@ extension NSScreen {
     }
 }
 
-// The camera housing is already black. Extending its straight edges without a
-// top stroke or blur keeps the join invisible even over a light menu bar.
+// The top of the black shape extends behind the physical housing. Only its
+// lower corners move, so there is no horizontal seam across the menu bar.
 struct BadgeOutline: Shape {
     let docked: Bool
     func path(in rect: CGRect) -> Path {
@@ -180,17 +180,14 @@ struct RecordingBadge: View {
     private var style: BadgeStyle { display.options.style }
     private var isNotch: Bool { display.options.position == .notch }
     private var movable: Bool { display.options.canDrag(preview: display.preview) }
-    static func size(for options: IndicatorOptions, message: Bool = false, notchWidth: CGFloat = 220) -> CGSize {
-        if options.position == .notch { return CGSize(width: notchWidth, height: 38) }
-        return CGSize(width: options.style == .minimal && !message ? 190 : 250, height: 46)
-    }
 
     var body: some View {
-        let rect = Self.size(for: display.options, message: display.message != nil, notchWidth: display.notchWidth)
+        let rect = display.layout.controls
         HStack(spacing: isNotch ? 7 : 10) {
             if display.confirmingCancel {
                 Circle().fill(OVKTheme.amber).frame(width: 7, height: 7).accessibilityHidden(true)
-                Text("Esc again to cancel").font(.system(size: 12, weight: .semibold))
+                // A first Escape must not move Stop under the pointer.
+                Text(rect.width < 170 ? "Esc to cancel" : "Esc again to cancel").font(.system(size: 12, weight: .semibold))
                     .lineLimit(1).minimumScaleFactor(0.85).accessibilityLabel("Press Escape again to cancel dictation")
                 Spacer(minLength: 0)
                 if display.phase == .listening { stopControl }
@@ -249,6 +246,7 @@ struct RecordingBadge: View {
         }.buttonStyle(.plain).font(.callout.bold()).foregroundStyle(OVKTheme(scheme: .dark).ink)
             .padding(.horizontal, isNotch ? 10 : 14)
             .frame(width: rect.width, height: rect.height)
+            .padding(.top, display.layout.overlap)
             .background(BadgeMaterial(shape: BadgeOutline(docked: isNotch))).colorScheme(.dark)
     }
 
@@ -347,6 +345,7 @@ struct RecordingBadge: View {
     private let controls = "controls"
     private(set) var shown = false
     private var lastAnimated = false
+    private var overlap: CGFloat = 0
 
     func host(_ badge: RecordingBadge) -> NSView {
         let crop = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 38))
@@ -357,6 +356,7 @@ struct RecordingBadge: View {
         stage.autoresizingMask = [.width, .height]
         let view = NSHostingView(rootView: badge)
         view.sizingOptions = []
+        view.safeAreaRegions = [] // The layout accounts for the cutout exactly once.
         view.frame = stage.bounds
         view.autoresizingMask = [.width, .height]
         view.wantsLayer = true
@@ -383,18 +383,18 @@ struct RecordingBadge: View {
         guard let crop = surface?.superview?.layer else { return }
         aperture.contentsScale = crop.contentsScale
         aperture.position = CGPoint(x: frame.width / 2, y: frame.height)
-        aperture.bounds = CGRect(x: 0, y: 0, width: frame.width, height: closed ? 0 : frame.height)
+        aperture.bounds = CGRect(x: 0, y: 0, width: frame.width, height: closed ? overlap : frame.height)
         crop.mask = aperture
         crop.backgroundColor = NSColor.black.cgColor
         surface?.layer?.opacity = closed ? 0 : 1
     }
 
     private func animate(height: CGFloat, entering: Bool) {
-        guard let layer = surface?.layer, height > 0 else { return }
+        guard let layer = surface?.layer, height > overlap else { return }
         let current = aperture.presentation()?.bounds ?? aperture.bounds
         let alpha = layer.presentation()?.opacity ?? layer.opacity
-        let end: CGFloat = entering ? height : 0
-        let fraction = min(1, abs(end - current.height) / height)
+        let end: CGFloat = entering ? height : overlap
+        let fraction = min(1, abs(end - current.height) / (height - overlap))
         let duration = (entering ? 0.39 : 0.22) * max(0.35, sqrt(fraction))
         let growth = CABasicAnimation(keyPath: "bounds")
         growth.fromValue = NSValue(rect: current)
@@ -419,18 +419,21 @@ struct RecordingBadge: View {
         CATransaction.flush()
     }
 
-    var visibleHeight: CGFloat? { aperture.presentation()?.bounds.height }
+    // Measure only the part visible below the camera, including when reversing.
+    var visibleHeight: CGFloat? { aperture.presentation().map { $0.bounds.height - overlap } }
     var anchored: Bool {
         guard let crop = surface?.superview, !crop.isFlipped, crop.layer?.mask === aperture else { return false }
         return aperture.anchorPoint.y == 1 && aperture.position.y == crop.bounds.height
     }
     var animating: Bool { aperture.animation(forKey: reveal) != nil }
 
-    func show(_ panel: NSPanel, at frame: CGRect, animated: Bool, present: Bool = true) {
+    func show(_ panel: NSPanel, at layout: IndicatorLayout, animated: Bool, present: Bool = true) {
+        let frame = layout.frame
         let returning = retirement != nil
         retirement?.cancel()
         retirement = nil
-        let moved = panel.frame != frame
+        let moved = panel.frame != frame || overlap != layout.overlap
+        overlap = layout.overlap
         if moved { panel.setFrame(frame, display: false) }
         let shouldAnimate = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         panel.ignoresMouseEvents = false

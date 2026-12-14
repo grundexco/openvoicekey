@@ -34,12 +34,13 @@ import Foundation
         #if CANDIDATE
         if action == "upgrade" {
             profile.badge.menuIcon = .microphone
+            profile.badge.alignment = .right
             profile.sound.profile = .ceramic
             try store.save(profile,"settings.json")
             _ = try store.keep(rows,days:profile.retention)
         }
         if action == "relaunch" {
-            guard profile.badge.menuIcon == .microphone, profile.sound.profile == .ceramic else { throw Problem("New preferences lost.") }
+            guard profile.badge.menuIcon == .microphone, profile.badge.alignment == .right, profile.sound.profile == .ceramic else { throw Problem("New preferences lost.") }
         }
         #endif
         print("PASS ·",action,"· Base English checksum, shortcut, model prompt, dictionary, sound, indicator, history and output")

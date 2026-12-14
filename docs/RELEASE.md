@@ -1,6 +1,6 @@
 # Mac installation and recovery
 
-**Status · 0.10.0 (13) is a local rehearsal.** The public preview is older. The rehearsal is ad hoc signed. No public distribution or broad editor compatibility claim is approved.
+**Status · 0.10.1 (14) is a local rehearsal.** The public preview is older. The rehearsal is ad hoc signed. No public distribution or broad editor compatibility claim is approved.
 
 ## Install and update
 
