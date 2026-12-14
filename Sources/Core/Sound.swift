@@ -17,8 +17,20 @@ enum Cue: String, CaseIterable, Codable {
 }
 
 enum SoundProfile: String, Codable, CaseIterable {
-    case felt = "Felt", glass = "Glass", ceramic = "Ceramic"
-    func file(_ cue: Cue) -> String { (self == .felt ? "" : rawValue + "-") + cue.filename }
+    case glass = "Glass", ceramic = "Ceramic"
+
+    init(from decoder: Decoder) throws {
+        let data = try decoder.singleValueContainer()
+        let value = try data.decode(String.self)
+        // Keep the rest of the profile intact when upgrading a retired sound.
+        if value == "Felt" { self = .glass; return }
+        guard let profile = Self(rawValue: value) else {
+            throw DecodingError.dataCorruptedError(in: data, debugDescription: "Unknown sound profile")
+        }
+        self = profile
+    }
+
+    func file(_ cue: Cue) -> String { rawValue + "-" + cue.filename }
 }
 
 struct SoundOptions: Codable, Equatable {
@@ -28,7 +40,7 @@ struct SoundOptions: Codable, Equatable {
     // Optional for settings saved before profiles were introduced.
     private(set) var selectedProfile: SoundProfile?
     var profile: SoundProfile {
-        get { selectedProfile ?? .felt }
+        get { selectedProfile ?? .glass }
         set { selectedProfile = newValue }
     }
 }

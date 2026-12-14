@@ -224,7 +224,9 @@ import Foundation
                 precondition(zip(samples, samples.dropFirst()).allSatisfy { abs($1 - $0) < 0.04 })
             }
         }
-        precondition(distinct.count == 18)
+        let shipped = try FileManager.default.contentsOfDirectory(atPath: assets.path).filter { $0.hasSuffix(".wav") }
+        precondition(Set(shipped) == Set(SoundProfile.allCases.flatMap { profile in Cue.allCases.map(profile.file) }))
+        precondition(distinct.count == 12)
         let feedback = Feedback(directory: assets) { cue, sound in
             precondition(sound.duration > 0 && sound.duration < 0.4)
             precondition(abs(sound.volume - 0.42) < 0.01)
@@ -257,7 +259,7 @@ import Foundation
         feedback.play(.cancel, options)
         try await Task.sleep(for: .milliseconds(800))
         precondition(played == [.up, .complete, .up, .processing, .failed, .up, .cancel])
-        print("PASS · eighteen decoded sounds, three profiles, mute, release timing, delayed processing and cancellation")
+        print("PASS · twelve decoded sounds, two profiles, mute, release timing, delayed processing and cancellation")
         let bare = Shortcut.capture(code: 0, flags: [], characters: "a")!
         precondition(bare.modifiers == 0 && bare.label == "A")
         let chord = Shortcut.capture(code: 2, flags: [.option, .control], characters: "d")!

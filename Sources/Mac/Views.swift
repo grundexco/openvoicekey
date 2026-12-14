@@ -1290,11 +1290,10 @@ struct MainView: View {
                             app.preview(true)
                         } label: {
                             let selected = app.settings.badge.position == .notch
-                            let alignment = app.settings.badge.alignment
-                            let offset: CGFloat = alignment == .center ? 0 : (alignment == .left ? -68 : 68)
+                            let spread = app.settings.badge.notchLayout == .spread
                             ZStack(alignment: .top) {
                                 UnevenRoundedRectangle(bottomLeadingRadius: 5, bottomTrailingRadius: 5)
-                                    .fill(.black).frame(width: 68, height: selected && alignment == .center ? 25 : 11)
+                                    .fill(.black).frame(width: 68, height: selected ? 22 : 11)
                                 if selected {
                                     let bars: [CGFloat] = [3, 6, 9, 5, 8, 4, 3]
                                     HStack(spacing: 2) {
@@ -1302,9 +1301,9 @@ struct MainView: View {
                                             Capsule().fill(OVKTheme.amber).frame(width: 2, height: bars[index])
                                         }
                                     }
-                                    .frame(width: alignment == .center ? 68 : 60, height: 15)
+                                    .frame(width: spread ? 88 : 68, height: 15)
                                     .background(.black, in: UnevenRoundedRectangle(bottomLeadingRadius: 5, bottomTrailingRadius: 5))
-                                    .offset(x: offset, y: 10)
+                                    .offset(y: 10)
                                 }
                             }.frame(width: 208, height: 26, alignment: .top).contentShape(Rectangle())
                         }.buttonStyle(.plain).help("Below the notch").accessibilityLabel("Below the notch")
@@ -1329,13 +1328,10 @@ struct MainView: View {
                     ForEach(BadgePosition.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 if app.settings.badge.position == .notch {
-                    Picker("Alignment", selection: app.binding(\.badge.alignment)) {
-                        ForEach(NotchAlignment.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }.pickerStyle(.segmented).help("Extend the camera housing or place the indicator just to either side below the menu bar.")
+                    Picker("Notch layout", selection: app.binding(\.badge.notchLayout)) {
+                        ForEach(NotchLayout.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.pickerStyle(.segmented)
                 }
-                Picker("Style", selection: app.binding(\.badge.style)) {
-                    ForEach(BadgeStyle.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented)
                 Divider()
                 HStack {
                     Button(app.previewing ? "Hide preview" : "Show preview") { app.preview(!app.previewing) }

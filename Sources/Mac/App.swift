@@ -73,7 +73,7 @@ import SwiftUI
                         }
                         try await selfTest()
                         await app.shutdown()
-                        print("PASS · app entry, shortcut capture, three indicators, isolated clipboards, local recognizer, dictionary and history")
+                        print("PASS · app entry, shortcut capture, waveform layouts, isolated clipboards, local recognizer, dictionary and history")
                         try? FileManager.default.removeItem(at: root)
                         exit(0)
                     } catch {
@@ -212,7 +212,6 @@ import SwiftUI
         window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "OpenVoiceKey"
-        window.standardWindowButton(.closeButton)?.toolTip = "Close to menu bar · ⌘W"
         window.titlebarAppearsTransparent = true
         window.backgroundColor = NSColor(name: nil) { appearance in
             let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
@@ -421,6 +420,13 @@ import SwiftUI
     @objc private func quit() { NSApp.terminate(nil) }
 
     private func sync() {
+        window.standardWindowButton(.closeButton)?.toolTip = {
+            switch app.settings.onClose {
+            case .menuBar: return app.menuIconAvailable ? "Close to menu bar · ⌘W" : "Close and keep in Dock · ⌘W"
+            case .dock: return "Close and keep in Dock · ⌘W"
+            case .quit: return "Quit OpenVoiceKey · ⌘W"
+            }
+        }()
         let symbol = app.phase == .listening ? "stop.circle.fill" : "ellipsis.circle"
         let image = app.idle ? app.settings.badge.menuIcon.image : (NSImage(systemSymbolName: symbol, accessibilityDescription: "OpenVoiceKey")?
             .withSymbolConfiguration(.init(pointSize: 15, weight: .semibold)) ?? MenuIcon.waveform.image)
@@ -573,17 +579,30 @@ import SwiftUI
                 // rounded corners of the hardware into a light menu bar.
                 let scale = CGFloat(bitmap.pixelsHigh) / content.bounds.height
                 let seam = Int((layout.overlap * scale).rounded())
-                if alignment == .center, let screen = activeScreen, let left = screen.auxiliaryTopLeftArea,
+                let inset = Int((layout.extensionWidth * scale).rounded())
+                guard layout.controls.height == 34, layout.controls.width == layout.frame.width,
+                      display.options.notchLayout == (alignment == .center ? .drop : .spread) else {
+                    throw Problem("Unexpected waveform layout.")
+                }
+                if let screen = activeScreen, let left = screen.auxiliaryTopLeftArea,
                    let right = screen.auxiliaryTopRightArea, (168...320).contains(right.minX - left.maxX),
                    screen.safeAreaInsets.top > 0 {
                     guard layout.overlap == screen.safeAreaInsets.top, badge.frame.maxY == screen.frame.maxY,
-                          badge.frame.minX == left.maxX, badge.frame.maxX == right.minX,
+                          badge.frame.minX + layout.extensionWidth == left.maxX,
+                          badge.frame.maxX - layout.extensionWidth == right.minX,
                           badge.level.rawValue > NSWindow.Level.statusBar.rawValue else {
                         throw Problem("Camera seam or menu bar overlap.")
                     }
                 }
                 for y in 0..<(seam + 1) {
-                    for x in [1, bitmap.pixelsWide / 2, bitmap.pixelsWide - 2] {
+                    if inset > 0 && y < seam {
+                        for x in [1, inset - 1, bitmap.pixelsWide - inset, bitmap.pixelsWide - 2] {
+                            guard let c = bitmap.colorAt(x: x, y: y), c.alphaComponent < 0.01 else {
+                                throw Problem("Spread panel covered a menu item.")
+                            }
+                        }
+                    }
+                    for x in [inset + 1, bitmap.pixelsWide / 2, bitmap.pixelsWide - inset - 2] {
                         guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
                               c.alphaComponent > 0.99, max(c.redComponent, c.greenComponent, c.blueComponent) < 0.01 else {
                             throw Problem("Gap in the black camera extension at \(x), \(y).")
@@ -601,7 +620,7 @@ import SwiftUI
                     if x > bitmap.pixelsWide * 2 / 3 && c.redComponent > 0.8 && c.greenComponent < 0.4 { stop = true }
                 }
                 guard timer, levels, stop else { throw Problem("Missing timer, voice levels or Stop in \(prefix)\(style.rawValue).") }
-                if style == .minimal {
+                do {
                     // Measure the painted circle, not the larger invisible click target.
                     let redRows = (seam..<bitmap.pixelsHigh).filter { y in
                         (bitmap.pixelsWide * 2 / 3..<bitmap.pixelsWide).contains { x in
@@ -613,24 +632,25 @@ import SwiftUI
                           abs(CGFloat(first - seam) - 7 * scale) <= 1,
                           abs(CGFloat(bitmap.pixelsHigh - 1 - last) - 7 * scale) <= 1,
                           abs(CGFloat(last - first + 1) - 20 * scale) <= 1 else {
-                        throw Problem("Uneven Compact stop button clearance in \(prefix)preview.")
+                        throw Problem("Uneven waveform stop button clearance in \(prefix)preview.")
                     }
                 }
             }
         }
         app.update(\.badge.alignment, NotchAlignment.center)
         guard badge.collectionBehavior.contains(.stationary) else { throw Problem("Panel may slide away in Mission Control.") }
-        print("PASS · nine indicator renders, opaque seam, timer, levels, Stop and stationary panel policy")
+        print("PASS · nine indicator renders, one waveform for legacy settings, opaque seam, clear menu, timer, levels and Stop")
         let moves = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if CommandLine.arguments.contains("--check-panel") {
-            app.update(\.badge.style, BadgeStyle.waveform)
+            app.update(\.badge.notchLayout, NotchLayout.spread)
             try await Task.sleep(for: .milliseconds(100))
             let frame = display.layout.frame
             let requested = motion.show(badge, at: display.layout, animated: true)
-            var steps = [CGFloat]()
+            var steps = [CGFloat](), widths = [CGFloat]()
             for index in 0..<32 {
                 try await Task.sleep(for: .milliseconds(16))
                 if let height = motion.visibleHeight { steps.append(height) }
+                if let width = motion.visibleWidth { widths.append(width) }
                 if index == 8 && moves {
                     // AppKit can commit the panel's layer tree a second time
                     // during first presentation. Re-add the in-flight mask and
@@ -650,6 +670,17 @@ import SwiftUI
             }
             guard badge.isVisible, !badge.isKeyWindow, badge.frame == frame, !moves || motion.anchored else {
                 throw Problem("Preview activated the window or moved unexpectedly.")
+            }
+            let wing = display.layout.extensionWidth
+            if moves && wing > 0 {
+                let start = frame.width - wing * 2
+                let changing = widths.filter { $0 > start + 0.05 && $0 < frame.width - 0.05 }
+                guard changing.count >= 8, widths.allSatisfy({ $0 >= start - 0.5 && $0 <= frame.width + 0.5 }),
+                      zip(widths, widths.dropFirst()).allSatisfy({ $0 <= $1 + 0.5 }),
+                      abs((widths.last ?? 0) - frame.width) < 0.5 else {
+                    throw Problem("The notch did not extend symmetrically on one clock: \(widths)")
+                }
+                print("PASS · joined extension from", start, "to", frame.width, "with", changing.count, "width samples")
             }
             motion.hide(badge, animated: true)
             try await Task.sleep(for: .milliseconds(320))
@@ -691,6 +722,7 @@ import SwiftUI
         app.moveBadge(frame: restingFrame, visible: restingFrame, display: 456)
         guard app.settings.badge.displayID == 123 else { throw Problem("Moved outside Custom preview.") }
         app.update(\.badge.position, BadgePosition.notch)
+        app.update(\.badge.notchLayout, NotchLayout.drop)
         app.page = .dictate
         app.recordKey()
         let receiver = KeyReceiver()
@@ -774,9 +806,21 @@ import SwiftUI
                 throw Problem("The Keep in Dock preference was ignored.")
             }
             present()
+            // A request to activate the reopened window completes asynchronously.
+            // Finish that transition before measuring the next panel's focus.
+            let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+            while (!window.isKeyWindow || !NSApp.isActive) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            guard window.isVisible, window.isKeyWindow, NSApp.isActive else {
+                throw Problem("The Dock reopen never finished activating the test window.")
+            }
+            print("PASS · Dock reopen became key and active before the shortcut trial")
             app.update(\.onClose, WindowCloseAction.menuBar)
             print("PASS · Keep in Dock retained regular activation on close")
-            window.orderOut(nil)
+            // Leave the fixture window in place during the focus measurement.
+            // Ordering it out here lets macOS deactivate asynchronously in the
+            // middle of the trial, independently of the nonactivating panel.
         }
         app.preferences = .shortcut
         app.page = .settings
@@ -806,6 +850,13 @@ import SwiftUI
         app.update(\.badge.position, BadgePosition.bottomLeft)
         animateTestTake = CommandLine.arguments.contains("--check-panel")
         let wasActive = NSApp.isActive
+        let wasKey = window.isKeyWindow
+        if animateTestTake && CommandLine.arguments.contains("--check-window") {
+            guard wasActive && wasKey else { throw Problem("Missing active test window before the trial.") }
+        }
+        if CommandLine.arguments.contains("--check-inactive") {
+            guard animateTestTake && !wasActive && !wasKey else { throw Problem("Missing inactive baseline.") }
+        }
         NSApp.sendEvent(try option(61, true))
         NSApp.sendEvent(try option(61, false))
         guard app.idle, app.badgeMessage == .localKey, display.message == .localKey else {
@@ -813,8 +864,13 @@ import SwiftUI
         }
         if animateTestTake {
             try await Task.sleep(for: .milliseconds(400))
-            guard badge.isVisible, !badge.isKeyWindow, NSApp.isActive == wasActive,
-                  display.options.position == .notch, display.options.alignment == .center,
+            guard badge.isVisible else { throw Problem("Shortcut trial panel was hidden.") }
+            guard !badge.isKeyWindow else { throw Problem("Shortcut trial panel took key focus.") }
+            guard window.isKeyWindow == wasKey else { throw Problem("The panel changed the test window's key status.") }
+            guard NSApp.isActive == wasActive else {
+                throw Problem("Activation changed during shortcut trial from \(wasActive) to \(NSApp.isActive).")
+            }
+            guard display.options.position == .notch, display.options.alignment == .center,
                   app.settings.badge.position == .bottomLeft,
                   display.layout.controls.height == 38, let content = badge.contentView,
                   let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) else {
@@ -823,6 +879,10 @@ import SwiftUI
             content.cacheDisplay(in: content.bounds, to: bitmap)
             try bitmap.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent("TestKey.png"))
         }
+        if animateTestTake {
+            print("PASS · shortcut panel preserved focus, active", wasActive, "key", wasKey)
+        }
+        if CommandLine.arguments.contains("--check-window") { window.orderOut(nil) }
         print("PASS · Right Option reached the test panel while idle with a different saved badge position")
         animateTestTake = false
         app.update(\.badge.position, priorPosition)
@@ -896,7 +956,7 @@ import SwiftUI
         app.useRightOption()
         guard app.scope == .local else { throw Problem("Fixture must use only local events.") }
         animateTestTake = CommandLine.arguments.contains("--check-panel")
-        if animateTestTake { app.update(\.badge.style, BadgeStyle.minimal) }
+        if animateTestTake { app.update(\.badge.notchLayout, NotchLayout.drop) }
         try await app.testRecognition(in: folder, checkTake: {
             guard self.animateTestTake else { return }
             defer { self.animateTestTake = false }
@@ -910,21 +970,21 @@ import SwiftUI
             let end = self.display.layout.controls.height
             let moving = heights.filter { $0 > 0.05 && $0 < end - 0.05 }
             let jump = zip(heights, heights.dropFirst()).map { $1 - $0 }.max() ?? 0
-            print("Compact reveal samples", moving.count, "largest step", jump, "of", end)
+            print("Waveform reveal samples", moving.count, "largest step", jump, "of", end)
             guard self.badge.isVisible, !self.badge.isKeyWindow, self.display.phase == .listening,
-                  self.display.options.style == .minimal, self.display.elapsed == "0:07",
+                  self.display.layout.controls.height == 34, self.display.elapsed == "0:07",
                   self.display.trace == Array(samples.dropFirst()),
                   !moves || (self.motion.anchored && moving.count >= 12 && jump < end / 3 &&
                              zip(heights, heights.dropFirst()).allSatisfy({ $0 <= $1 + 0.5 })) else {
-                throw Problem("Compact recording indicator failed during synthetic Right Option.")
+                throw Problem("Waveform recording indicator failed during synthetic Right Option.")
             }
             if let content = self.badge.contentView, let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) {
                 content.cacheDisplay(in: content.bounds, to: bitmap)
-                try bitmap.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent("CompactTake.png"))
+                try bitmap.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent("WaveformTake.png"))
             }
             self.motion.hide(self.badge, animated: true)
             try await Task.sleep(for: .milliseconds(310))
-            print("PASS · Right Option → Compact, live level updates, anchored reveal and no focus change")
+            print("PASS · Right Option → Waveform, live level updates, anchored reveal and no focus change")
         }, press: { pressed in NSApp.sendEvent(try option(61, pressed)) }) {
             NSApp.sendEvent(try option(61, true))
             NSApp.sendEvent(try option(61, true))

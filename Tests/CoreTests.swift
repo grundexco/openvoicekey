@@ -111,10 +111,19 @@ import Foundation
         precondition(Set(Cue.allCases.map(\.filename)).count == 6)
         precondition(SoundOptions().enabled && SoundOptions().processing)
         var oldSound = try JSONDecoder().decode(SoundOptions.self, from: Data(#"{"enabled":false,"volume":0.3,"processing":true}"#.utf8))
-        precondition(oldSound.profile == .felt && !oldSound.enabled && oldSound.volume == 0.3)
-        oldSound.profile = .glass
-        let restored = try JSONDecoder().decode(SoundOptions.self, from: JSONEncoder().encode(oldSound))
-        precondition(restored.profile == .glass && restored == oldSound)
+        precondition(oldSound.profile == .glass && !oldSound.enabled && oldSound.volume == 0.3)
+        let retired = try JSONDecoder().decode(SoundOptions.self, from: Data(#"{"enabled":false,"volume":0.16,"processing":false,"selectedProfile":"Felt"}"#.utf8))
+        precondition(retired.profile == .glass && !retired.enabled && !retired.processing && retired.volume == 0.16)
+        let migrated = try JSONEncoder().encode(retired)
+        precondition(!String(decoding: migrated, as: UTF8.self).contains("Felt"))
+        precondition(SoundOptions().profile == .glass && SoundProfile.allCases == [.glass, .ceramic])
+        precondition((try? JSONDecoder().decode(SoundProfile.self, from: Data(#""Future""#.utf8))) == nil)
+        print("PASS · Glass default and retired sound migration preserve volume, mute and processing")
+        for profile in SoundProfile.allCases {
+            oldSound.profile = profile
+            let restored = try JSONDecoder().decode(SoundOptions.self, from: JSONEncoder().encode(oldSound))
+            precondition(restored.profile == profile && restored == oldSound)
+        }
         try preferences()
         try guidedSetup()
         print("PASS · retention, cleanup, dictionary, 100 session cycles, catalog, hashes, WAV & cloud fixtures")
@@ -146,7 +155,7 @@ import Foundation
                         precondition(badge.overlap == 0 && panel.maxY <= 1291)
                     }
                     if position == .notch {
-                        precondition(badge.controls.height == (style == .minimal && !message ? 34 : 38))
+                        precondition(badge.controls.height == (message ? 38 : 34))
                         precondition(panel.minY + badge.controls.height == 1291)
                     }
                     let flat = layout(nil, message)
@@ -161,7 +170,7 @@ import Foundation
             options.x = x
             options.y = y
             let floating = layout(nil)
-            precondition(floating.controls == CGSize(width: 190, height: 46))
+            precondition(floating.controls == CGSize(width: 250, height: 46))
             precondition(layout(nil, true).controls == CGSize(width: 250, height: 46))
             precondition(visible.contains(floating.frame))
             precondition(floating.frame.origin == floating.frame.integral.origin)
@@ -170,10 +179,16 @@ import Foundation
         for alignment in [NotchAlignment.left, .right] {
             options.alignment = alignment
             let side = layout(housing)
-            precondition(side.overlap == 0 && side.frame.maxY == 1291 && side.frame.size == CGSize(width: 152, height: 34))
-            precondition(alignment == .left ? side.frame.maxX == 908 : side.frame.minX == 1148)
+            precondition(side.overlap == housing.height && side.frame.maxY == housing.maxY)
+            precondition(side.frame.midX == housing.midX && side.controls == CGSize(width: 276, height: 34))
+            precondition(side.frame.minX + side.extensionWidth == housing.minX)
+            precondition(side.frame.maxX - side.extensionWidth == housing.maxX)
+            precondition(options.notchLayout == .spread)
             let note = layout(housing, true)
-            precondition(note.frame.width == 220 && note.frame.maxY == 1291)
+            precondition(note.frame.width == 276 && note.controls.height == 38)
+            let narrow = options.layout(visible: CGRect(x: 910, y: 0, width: 236, height: 1291),
+                                        safeTop: 1291, camera: housing, message: false)
+            precondition(narrow.extensionWidth == 0 && narrow.frame.width == housing.width)
             let saved = try! JSONEncoder().encode(options)
             precondition((try! JSONDecoder().decode(IndicatorOptions.self, from: saved)).alignment == alignment)
         }
@@ -187,7 +202,7 @@ import Foundation
                         CGRect(x: 910, y: 0, width: 220, height: 38)] {
             precondition(layout(invalid).overlap == 0)
         }
-        print("PASS · camera corner coverage, controls below hardware, side positions, Compact and flat displays")
+        print("PASS · one waveform, symmetric extension, narrow fallback, camera coverage and flat displays")
     }
 
     static func guidedSetup() throws {

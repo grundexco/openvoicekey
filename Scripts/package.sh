@@ -38,7 +38,8 @@ cmp LICENSE "$unpacked/Contents/Resources/LICENSE"
 cmp .build/whisper-LICENSE.txt "$unpacked/Contents/Resources/whisper-LICENSE.txt"
 cmp Resources/models.json "$unpacked/Contents/Resources/models.json"
 cmp Resources/OpenVoiceKey.icns "$unpacked/Contents/Resources/OpenVoiceKey.icns"
-for asset in Resources/Sounds/{,Glass-,Ceramic-}{Start,Stop,Processing,Done,Error,Cancel}.wav; do
+[[ "$(find "$unpacked/Contents/Resources/Sounds" -type f -name '*.wav' | wc -l)" -eq 12 ]]
+for asset in Resources/Sounds/{Glass-,Ceramic-}{Start,Stop,Processing,Done,Error,Cancel}.wav; do
   cmp "$asset" "$unpacked/Contents/$asset"
 done
 ln .build/smoke/Models/ggml-base.en.bin "$testdir/.build/smoke/Models/"

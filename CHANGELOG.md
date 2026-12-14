@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.1 · Build 21 · Unreleased Mac rehearsal
+
+- Use one waveform and recording height. Extend both sides opens a single panel from the notch, replacing the detached side layouts.
+- Retire Felt and use Glass by default. Keep Ceramic and preserve saved volume, mute and processing choices.
+- Check both fresh and incremental builds for stale sound files.
+
 ## 0.13.0 · Build 20 · Unreleased Mac rehearsal
 
 - Keep the floating indicator at its original size when its saved position falls between points.

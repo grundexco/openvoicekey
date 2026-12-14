@@ -131,10 +131,20 @@ extension NSScreen {
 // lower corners move, so there is no horizontal seam across the menu bar.
 struct BadgeOutline: Shape {
     let docked: Bool
+    let layout: IndicatorLayout
     func path(in rect: CGRect) -> Path {
         if !docked { return Capsule(style: .continuous).path(in: rect) }
-        return UnevenRoundedRectangle(bottomLeadingRadius: 18, bottomTrailingRadius: 18,
-                                      style: .continuous).path(in: rect)
+        // The wider part begins below the menu bar. Only the exact camera
+        // footprint may be painted above that edge, even during expansion.
+        let strip = CGRect(x: rect.minX, y: rect.minY + layout.overlap, width: rect.width,
+                           height: max(0, rect.height - layout.overlap))
+        var outline = UnevenRoundedRectangle(bottomLeadingRadius: 18, bottomTrailingRadius: 18,
+                                             style: .continuous).path(in: strip)
+        if layout.overlap > 0 {
+            outline.addRect(CGRect(x: rect.minX + layout.extensionWidth, y: rect.minY,
+                                   width: max(0, rect.width - 2 * layout.extensionWidth), height: layout.overlap))
+        }
+        return outline
     }
 }
 
@@ -184,7 +194,6 @@ struct RecordingBadge: View {
     let app: Controller
     @ObservedObject var display: BadgeDisplay
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var style: BadgeStyle { display.options.style }
     private var isNotch: Bool { display.options.position == .notch }
     private var movable: Bool { display.options.canDrag(preview: display.preview) }
 
@@ -272,7 +281,7 @@ struct RecordingBadge: View {
             .padding(.horizontal, isNotch ? 10 : 14)
             .frame(width: rect.width, height: rect.height)
             .padding(.top, display.layout.overlap)
-            .background(BadgeMaterial(shape: BadgeOutline(docked: isNotch))).colorScheme(.dark)
+            .background(BadgeMaterial(shape: BadgeOutline(docked: isNotch, layout: display.layout))).colorScheme(.dark)
     }
 
     private var stopControl: some View {
@@ -335,16 +344,12 @@ struct RecordingBadge: View {
     }
 
     private func levels(_ values: [Double]) -> some View {
-        let count = style == .minimal ? 7 : (style == .meter ? 11 : 13)
-        let meter = style == .meter
-        let intensity = values.last ?? 0
-        return HStack(spacing: style == .minimal ? 2 : 2.5) {
+        // Preserve the center of the waveform on unusually narrow cutouts.
+        let count = isNotch && display.layout.controls.width < 190 ? 9 : 13
+        return HStack(spacing: 2) {
             ForEach(0..<count, id: \.self) { index in
                 let amplitude = values[values.count - count + index]
-                let height = meter ? Double(5 + index) : 3.5 + amplitude * (style == .minimal ? 12 : 17)
-                let lit = !meter || Double(index) < intensity * Double(count)
-                Capsule().fill(Color.white.opacity(lit ? 1 : 0.24))
-                    .frame(width: 3, height: height)
+                Capsule().fill(Color.white).frame(width: 3, height: 3.5 + amplitude * 16)
             }
         }
         .frame(height: 22)
@@ -364,6 +369,8 @@ struct RecordingBadge: View {
 // final positions. Core Animation owns the reveal independently of meter updates.
 @MainActor final class BadgeMotion {
     private let aperture = CALayer()
+    private let backing = CAShapeLayer()
+    private var extensionWidth: CGFloat = 0
     private var surface: NSView?
     private var retirement: Task<Void, Never>?
     private let reveal = "reveal"
@@ -397,6 +404,7 @@ struct RecordingBadge: View {
     }
 
     private func reset() {
+        backing.removeFromSuperlayer()
         aperture.removeAnimation(forKey: reveal)
         surface?.layer?.removeAnimation(forKey: controls)
         surface?.layer?.opacity = 1
@@ -408,9 +416,19 @@ struct RecordingBadge: View {
         guard let crop = surface?.superview?.layer else { return }
         aperture.contentsScale = crop.contentsScale
         aperture.position = CGPoint(x: frame.width / 2, y: frame.height)
-        aperture.bounds = CGRect(x: 0, y: 0, width: frame.width, height: closed ? overlap : frame.height)
+        aperture.bounds = CGRect(x: 0, y: 0, width: closed ? frame.width - 2 * extensionWidth : frame.width, height: closed ? overlap : frame.height)
         crop.mask = aperture
-        crop.backgroundColor = NSColor.black.cgColor
+        let cameraWidth = frame.width - 2 * extensionWidth
+        let row = frame.height - overlap
+        let path = CGMutablePath()
+        path.addRect(CGRect(x: 0, y: 0, width: frame.width, height: row))
+        if overlap > 0 {
+            path.addRect(CGRect(x: extensionWidth, y: row, width: cameraWidth, height: overlap))
+        }
+        backing.frame = crop.bounds
+        backing.path = path
+        backing.fillColor = NSColor.black.cgColor
+        crop.insertSublayer(backing, at: 0)
         surface?.layer?.opacity = closed ? 0 : 1
     }
 
@@ -428,7 +446,9 @@ struct RecordingBadge: View {
         let growth = CABasicAnimation(keyPath: "bounds")
         growth.beginTime = aperture.convertTime(start, from: nil)
         growth.fromValue = NSValue(rect: current)
-        growth.toValue = NSValue(rect: CGRect(x: 0, y: 0, width: aperture.bounds.width, height: end))
+        let width = layer.bounds.width - (entering ? 0 : 2 * extensionWidth)
+        let finalBounds = CGRect(x: 0, y: 0, width: width, height: end)
+        growth.toValue = NSValue(rect: finalBounds)
         growth.duration = duration
         growth.timingFunction = entering ? CAMediaTimingFunction(controlPoints: 0.22, 0.49, 0.22, 1) :
             CAMediaTimingFunction(controlPoints: 0.44, 0, 0.68, 0.8)
@@ -441,7 +461,7 @@ struct RecordingBadge: View {
         fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        aperture.bounds.size.height = end
+        aperture.bounds = finalBounds
         layer.opacity = entering ? 1 : 0
         aperture.add(growth, forKey: reveal)
         layer.add(fade, forKey: controls)
@@ -451,6 +471,7 @@ struct RecordingBadge: View {
     }
 
     // Measure only the part visible below the camera, including when reversing.
+    var visibleWidth: CGFloat? { aperture.presentation()?.bounds.width }
     var visibleHeight: CGFloat? { aperture.presentation().map { $0.bounds.height - overlap } }
     var anchored: Bool {
         guard let crop = surface?.superview, !crop.isFlipped, crop.layer?.mask === aperture else { return false }
@@ -463,8 +484,9 @@ struct RecordingBadge: View {
         let returning = retirement != nil
         retirement?.cancel()
         retirement = nil
-        let moved = panel.frame != frame || overlap != layout.overlap
+        let moved = panel.frame != frame || overlap != layout.overlap || extensionWidth != layout.extensionWidth
         overlap = layout.overlap
+        extensionWidth = layout.extensionWidth
         if moved { panel.setFrame(frame, display: false) }
         let shouldAnimate = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         panel.ignoresMouseEvents = false

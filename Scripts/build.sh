@@ -28,7 +28,9 @@ mkdir -p "$app/Contents/MacOS" "$resources"
 compile Sources/Mac/{App,Capture,Controller,Desktop,Editing,Feedback,Indicator,OVKTheme,Recorder,Secrets,Views,WindowSpelling}.swift -o .build/OpenVoiceKey
 cp Resources/OpenVoiceKey.icns "$resources/OpenVoiceKey.icns"
 mkdir -p "$resources/Sounds"
-cp Resources/Sounds/{,Glass-,Ceramic-}{Start,Stop,Processing,Done,Error,Cancel}.wav Resources/Sounds/CREDITS.md "$resources/Sounds/"
+# In-place development rebuilds may still contain the six retired resources.
+rm -f "$resources/Sounds"/{Start,Stop,Processing,Done,Error,Cancel}.wav
+cp Resources/Sounds/{Glass-,Ceramic-}{Start,Stop,Processing,Done,Error,Cancel}.wav Resources/Sounds/CREDITS.md "$resources/Sounds/"
 cmp Resources/OpenVoiceKey.icns "$resources/OpenVoiceKey.icns"
 cp .build/OpenVoiceKey "$app/Contents/MacOS/.OpenVoiceKey.new"
 mv "$app/Contents/MacOS/.OpenVoiceKey.new" "$app/Contents/MacOS/OpenVoiceKey"

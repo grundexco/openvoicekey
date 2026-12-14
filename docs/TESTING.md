@@ -10,7 +10,7 @@ With Adapt to typed text off, typing text first should leave the dictated capita
 
 Check the five everyday sidebar actions, the conditional Setup entry, Settings → Setup, the Command-comma shortcut, General, Indicator, Sounds, Privacy, History retention and Models → Prompts. Check the centered record button before the first result and the compact controls afterwards. Confirm light and dark at 804 × 592 and 912 × 654. The scored benchmark uses Faithful for raw recognition. The 500 additional endurance cycles use Natural.
 
-For Compact, check the center and both side positions on a light menu bar. Verify equal 7-point gaps around the 20-point Stop circle, a 34-point control row and no horizontal change at the camera edge. Run the test app through `bash Scripts/smoke.sh --check-window --check-panel` and `bash Scripts/smoke.sh --check-close-quit` after building. The latter should exit normally via the real red close button.
+Check Drop down and Extend both sides on a light menu bar. Verify equal 7-point gaps around the 20-point Stop circle, a 34-point control row and exact camera coverage. Check the menu above both extensions remains clear during opening, retraction, reversal and display changes. Verify old side settings open a single joined waveform. Run the test app through `bash Scripts/smoke.sh --check-window --check-panel` and `bash Scripts/smoke.sh --check-panel --check-inactive` for the separate background check. Run `bash Scripts/smoke.sh --check-close-quit` after building. The latter should exit normally via the real red close button.
 
 ### Guided setup, input selection and the menu
 
