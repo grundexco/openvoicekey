@@ -389,14 +389,19 @@ struct RecordingBadge: View {
         surface?.layer?.opacity = closed ? 0 : 1
     }
 
-    private func animate(height: CGFloat, entering: Bool) {
-        guard let layer = surface?.layer, height > overlap else { return }
+    @discardableResult private func animate(height: CGFloat, entering: Bool) -> CABasicAnimation? {
+        guard let layer = surface?.layer, height > overlap else { return nil }
         let current = aperture.presentation()?.bounds ?? aperture.bounds
         let alpha = layer.presentation()?.opacity ?? layer.opacity
         let end: CGFloat = entering ? height : overlap
         let fraction = min(1, abs(end - current.height) / (height - overlap))
         let duration = (entering ? 0.39 : 0.22) * max(0.35, sqrt(fraction))
+        // An implicit start time is resolved separately at each commit. A
+        // first-display recommit can replay the opening from the closed mask.
+        // Pin both animations to one instant in their respective layer clocks.
+        let start = CACurrentMediaTime()
         let growth = CABasicAnimation(keyPath: "bounds")
+        growth.beginTime = aperture.convertTime(start, from: nil)
         growth.fromValue = NSValue(rect: current)
         growth.toValue = NSValue(rect: CGRect(x: 0, y: 0, width: aperture.bounds.width, height: end))
         growth.duration = duration
@@ -405,7 +410,7 @@ struct RecordingBadge: View {
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = alpha
         fade.toValue = entering ? 1 : 0
-        fade.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) + (entering ? duration * 0.17 : 0)
+        fade.beginTime = layer.convertTime(start, from: nil) + (entering ? duration * 0.17 : 0)
         fade.duration = duration * (entering ? 0.62 : 0.46)
         fade.fillMode = .backwards
         fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -417,6 +422,7 @@ struct RecordingBadge: View {
         layer.add(fade, forKey: controls)
         CATransaction.commit()
         CATransaction.flush()
+        return growth
     }
 
     // Measure only the part visible below the camera, including when reversing.
@@ -427,7 +433,7 @@ struct RecordingBadge: View {
     }
     var animating: Bool { aperture.animation(forKey: reveal) != nil }
 
-    func show(_ panel: NSPanel, at layout: IndicatorLayout, animated: Bool, present: Bool = true) {
+    @discardableResult func show(_ panel: NSPanel, at layout: IndicatorLayout, animated: Bool, present: Bool = true) -> CABasicAnimation? {
         let frame = layout.frame
         let returning = retirement != nil
         retirement?.cancel()
@@ -437,7 +443,7 @@ struct RecordingBadge: View {
         if moved { panel.setFrame(frame, display: false) }
         let shouldAnimate = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         panel.ignoresMouseEvents = false
-        if shown && (!present || panel.isVisible) && !moved && lastAnimated == shouldAnimate { return }
+        if shown && (!present || panel.isVisible) && !moved && lastAnimated == shouldAnimate { return nil }
         let starting = !shown || (present && !panel.isVisible)
         shown = true
         lastAnimated = shouldAnimate
@@ -454,7 +460,8 @@ struct RecordingBadge: View {
         // Commit a closed mask before starting the clock. Ordering a cold
         // window can take an unpredictable amount of time on its first frame.
         CATransaction.flush()
-        if starting && shouldAnimate { animate(height: frame.height, entering: true) }
+        if starting && shouldAnimate { return animate(height: frame.height, entering: true) }
+        return nil
     }
 
     func hide(_ panel: NSPanel, animated: Bool) {

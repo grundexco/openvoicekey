@@ -576,11 +576,27 @@ import SwiftUI
             app.update(\.badge.style, BadgeStyle.waveform)
             try await Task.sleep(for: .milliseconds(100))
             let frame = display.layout.frame
-            motion.show(badge, at: display.layout, animated: true)
+            let requested = motion.show(badge, at: display.layout, animated: true)
             var steps = [CGFloat]()
-            for _ in 0..<32 {
+            for index in 0..<32 {
                 try await Task.sleep(for: .milliseconds(16))
                 if let height = motion.visibleHeight { steps.append(height) }
+                if index == 8 && moves {
+                    // AppKit can commit the panel's layer tree a second time
+                    // during first presentation. Re-add the in-flight mask and
+                    // require the very same clock throughout the reveal.
+                    guard let mask = badge.contentView?.layer?.mask,
+                          let growth = requested else {
+                        throw Problem("Missing animation during the panel refresh.")
+                    }
+                    guard growth.beginTime > 0 else { throw Problem("Reveal has no fixed start time.") }
+                    print("Recommitting the original mask with a fixed start time")
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    mask.add(growth, forKey: "reveal")
+                    CATransaction.commit()
+                    CATransaction.flush()
+                }
             }
             guard badge.isVisible, !badge.isKeyWindow, badge.frame == frame, !moves || motion.anchored else {
                 throw Problem("Preview activated the window or moved unexpectedly.")
