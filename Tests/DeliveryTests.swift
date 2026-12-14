@@ -170,6 +170,9 @@ private let expected = "Before \(sample) after"
                 let command = board.string(forType:.string) ?? ""
                 if command == "finish" { exit(rounds == 100 ? 0 : 7) }
                 let offset = rounds / 5
+                guard command == "pin" || command == "move" else { return }
+                // Never take the foreground back after an outside interruption.
+                guard app.isActive else { exit(9) }
                 if command == "pin" {
                     window.makeKeyAndOrderFront(nil)
                     window.makeFirstResponder(text)
@@ -214,30 +217,45 @@ private let expected = "Before \(sample) after"
         guard inFront() else { throw Problem("Test editor did not activate.") }
         try await Task.sleep(for: .milliseconds(mode == "web" ? 900 : 160))
         if mode == "unsafe" {
-            func command(_ value:String) async throws {
+            // Losing focus and a receiver reporting an unsafe write used to
+            // produce the same error. Record only test state, never app names.
+            func checkReceiver(_ stage: String) throws {
+                guard receiver.isRunning else {
+                    throw Problem("Fixture exited \(receiver.terminationStatus) during \(stage). Code 6 means unexpected text or Paste.")
+                }
+                guard inFront() else { throw Problem("Fixture lost foreground during \(stage). Stopped without reactivation.") }
+            }
+            try checkReceiver("unsafe setup")
+            let wrongPID = ProcessInfo.processInfo.processIdentifier
+            guard StopDestination.current(allowPaste: true, expectedPID: wrongPID) == nil,
+                  InsertionTarget.current(expectedPID: wrongPID) == nil else { throw Problem("Unrelated receiver was eligible.") }
+            print("PASS · refused the wrong process before resolving a test field")
+            func command(_ value: String, at index: Int) async throws {
+                let stage = "case \(index), \(value)"
+                try checkReceiver("before " + stage)
                 board.clearContents()
                 guard board.setString(value, forType:.string) else { throw Problem("Private board unavailable.") }
                 for _ in 0..<120 {
                     try await Task.sleep(for:.milliseconds(5))
-                    guard inFront() else { throw Problem("Lost focus in disposable receiver.") }
+                    try checkReceiver("waiting for " + stage)
                     if board.string(forType:.string) == "ack-" + value { return }
                 }
-                throw Problem("Fixture did not acknowledge \(value).")
+                throw Problem("Fixture did not acknowledge \(stage).")
             }
             for index in 0..<100 {
-                try await command("pin")
-                guard inFront(), let pinned = StopDestination.current(allowPaste:true), pinned.pid == pid,
+                try await command("pin", at: index)
+                guard inFront(), let pinned = StopDestination.current(allowPaste: true, expectedPID: pid), pinned.pid == pid,
                       let target = await pinned.resolve(), target.matches() else {
                     throw Problem("Cannot pin unsafe fixture \(index).")
                 }
-                try await command("move")
+                try await command("move", at: index)
                 try await Task.sleep(for:.milliseconds(16))
                 guard inFront(), !target.matches(),
                       target.insert(sample, fallback:true, board:board) == .blocked,
                       board.string(forType:.string) == "ack-move" else {
                     throw Problem("Destination not refused at \(index).")
                 }
-                if index % 5 == 4, inFront(), InsertionTarget.current() != nil {
+                if index % 5 == 4, inFront(), InsertionTarget.current(expectedPID: pid) != nil {
                     throw Problem("Secure field was eligible at \(index).")
                 }
             }
@@ -249,7 +267,7 @@ private let expected = "Before \(sample) after"
             return
         }
         if mode == "windows" {
-            guard inFront(), let initial = InsertionTarget.current(allowPaste: true), initial.matches() else {
+            guard inFront(), let initial = InsertionTarget.current(allowPaste: true, expectedPID: pid), initial.matches() else {
                 throw Problem("Could not identify the first window.")
             }
             board.clearContents()
@@ -262,7 +280,7 @@ private let expected = "Before \(sample) after"
             board.clearContents()
             guard board.setString(sample, forType: .string) else { throw Problem("Could not reset test board.") }
         }
-        guard inFront(), let pinned = StopDestination.current(allowPaste: true), pinned.pid == pid,
+        guard inFront(), let pinned = StopDestination.current(allowPaste: true, expectedPID: pid), pinned.pid == pid,
               var target = await pinned.resolve() else {
             throw Problem("Test editor did not expose its insertion point.")
         }

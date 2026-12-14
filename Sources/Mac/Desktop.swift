@@ -379,8 +379,9 @@ final class Shortcut {
         }
     }
 
-    static func current(allowPaste: Bool) -> StopDestination? {
+    static func current(allowPaste: Bool, expectedPID: pid_t? = nil) -> StopDestination? {
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              expectedPID == nil || expectedPID == pid,
               pid != ProcessInfo.processInfo.processIdentifier, AXIsProcessTrusted() else { return nil }
         var window: AXUIElement?
         var field: AXUIElement?
@@ -514,8 +515,9 @@ private struct Cursor {
             (role == "AXWebArea" && editable == true)
     }
 
-    static func current(allowPaste: Bool = true) -> Self? {
+    static func current(allowPaste: Bool = true, expectedPID: pid_t? = nil) -> Self? {
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              expectedPID == nil || expectedPID == pid,
               pid != ProcessInfo.processInfo.processIdentifier else { return nil }
         var window: AXUIElement?
         var field: AXUIElement?
