@@ -1,0 +1,27 @@
+name: macOS
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  apple-silicon:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Check host and tools
+        run: |
+          test "$(uname -m)" = arm64
+          swiftc --version
+          cmake --version
+      - name: Run core and simulated desktop tests
+        run: bash Scripts/test.sh
+      - name: Build and verify the application
+        run: bash Scripts/build.sh
