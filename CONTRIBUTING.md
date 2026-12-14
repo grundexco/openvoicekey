@@ -25,7 +25,7 @@ API keys, private dictations or screenshots of unrelated work in reports.
    and a long transcript. Then switch apps after Stop and return during
    recognition. Verify no insertion, including after moving the cursor,
    selecting text or focusing an empty secure field. Check that temporary
-   Paste restores the clipboard and Insert and copy keeps the transcript.
+   Paste restores the clipboard and Type and copy keeps the transcript.
 5. Press Esc once or hold it and confirm recording continues. Press twice
    within two seconds while recording and again during transcription. Verify
    no delivery or history entry. Test Escape in another app after the take.
@@ -45,13 +45,13 @@ API keys, private dictations or screenshots of unrelated work in reports.
     editor with synthetic text if available. Check that a failed edit returns
     the unedited transcript for review without copying or insertion.
 
-12. Choose Right Option and Test key. Tap left Option, then right Option twice.
+12. Choose Right Option and Test hotkey. Tap left Option, then right Option twice.
     The count should be two and the mic should remain off. Check the local
     fallback before allowing Input Monitoring. Check All apps with a disposable
     text editor focused, including after sleep and after reopening the app.
 13. Launch the actual bundle from Finder. Click the waveform on the right
-    of the menu bar. Confirm it opens Sounds and Indicator. Close with the
-    red button and verify the Dock icon disappears. Choose Show dictation
+    of the menu bar. Try Copy latest, a recent item and All dictations. Open Settings to find Sounds and Indicator. Close with the
+    red button and verify the Dock icon disappears. Choose Show OpenVoiceKey
     to restore it. Repeat with ⌘W. When macOS hides the item, check that
     the Dock remains available. The automated menu fixture cannot establish
     visibility on the user’s desktop. Check that all four icon choices
@@ -62,7 +62,7 @@ API keys, private dictations or screenshots of unrelated work in reports.
 
 15. Check Setup after an upgrade and in a new profile. With manual review
     selected, microphone access and a working model should suffice. With cursor
-    output, check the global shortcut and Accessibility separately. Try Test key
+    output, check the global shortcut and Accessibility separately. Try Test hotkey
     with an empty TextEdit field. Verify the field remains empty.
 16. Verify that Dictionary has manual spelling rules and no Choose Window
     action. Standard builds must not link ScreenCaptureKit or request screen

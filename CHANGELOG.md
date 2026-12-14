@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.12.0 · Build 16 · Unreleased Mac rehearsal
+
+- Guide first launch through microphone, model, output, hotkey and practice. Show a short review on upgrades that have working settings.
+- Choose System default or an individual microphone. The app sets its own audio input. It refuses an unavailable selection.
+- Keep Toggle as the default. Hold starts on a deliberate modifier hold or a key combination and finishes on release.
+- Copy the latest dictation or three recent entries from the menu. Open All dictations for History. Hide previews in Settings → Privacy.
+- Prevent a repeated ID from crashing menu construction. Test full-length Unicode copies, History Off, expiry, hotkey interruptions and staged device changes.
+
 ## 0.11.0 · Build 15 · Unreleased Mac rehearsal
 
 - Give Dictate one central microphone when empty. Keep four everyday pages and one Settings destination. Find Prompts in Models, and Setup in Settings after completing onboarding.

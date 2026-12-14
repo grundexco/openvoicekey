@@ -327,6 +327,40 @@ import Foundation
             shortcut.receive(pressed: false)
         }
         precondition(toggles == 100)
+        shortcut.usesHold = true
+        var edges = [HoldEdge]()
+        shortcut.onHold = { edges.append($0) }
+        for _ in 0..<100 {
+            for pressed in [true, true, false, false] { shortcut.receive(pressed: pressed) }
+        }
+        precondition(toggles == 100 && edges == Array(repeating: [HoldEdge.began, .ended], count: 100).flatMap { $0 })
+        for (code, pair) in ModifierTap.flags where code != 57 {
+            var hold = ModifierHold()
+            func event(_ key: UInt16, _ mask: NSEvent.ModifierFlags) -> HoldEdge? {
+                hold.flags(code: key, target: code, flags: mask, count: 5)
+            }
+            precondition(event(code, pair.0) == nil && hold.pending)
+            precondition(event(code, []) == nil && !hold.engaged)
+            precondition(hold.confirm(count: 5, keyDown: true) == nil)
+            precondition(event(code, pair.0) == nil && event(code, pair.0) == nil)
+            precondition(hold.confirm(count: 6, keyDown: true) == nil && !hold.engaged)
+            precondition(event(code, []) == nil)
+            precondition(event(code, pair.0) == nil)
+            precondition(hold.confirm(count: 5, keyDown: false) == nil && !hold.engaged)
+            precondition(event(code, []) == nil)
+            precondition(event(code, pair.0) == nil && hold.confirm(count: 5, keyDown: true) == .began)
+            precondition(event(code, pair.0) == nil && hold.confirm(count: 5, keyDown: true) == nil)
+            precondition(event(code, []) == .ended && event(code, []) == nil)
+            for (other, extra) in ModifierTap.flags where other != code {
+                precondition(event(code, pair.0) == nil)
+                precondition(event(other, pair.0.union(extra.0)) == nil && !hold.engaged)
+                precondition(event(code, []) == nil)
+                precondition(event(code, pair.0) == nil && hold.confirm(count: 5, keyDown: true) == .began)
+                precondition(event(other, pair.0.union(extra.0)) == .interrupted)
+                precondition(event(code, []) == nil && !hold.engaged)
+            }
+        }
+        print("PASS · 100 chord holds, all non-lock modifiers, missed releases, switched sides, extra activity and interruptions")
         let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
         let audio = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48000)!
         audio.frameLength = audio.frameCapacity

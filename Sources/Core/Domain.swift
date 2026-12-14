@@ -94,6 +94,22 @@ struct Settings: Codable {
     var lexicon = ""
     var retention = 7
     var setupCompleted: Bool?
+    var setupVersion: String?
+    var microphoneUID: String?
+    private var hidePreviews: Bool?
+    var showMenuPreviews: Bool {
+        get { hidePreviews != true }
+        set { hidePreviews = newValue ? nil : true }
+    }
+    var holdToTalk: Bool?
+    var activation: Activation {
+        get { holdToTalk == true && supportsHold ? .hold : .toggle }
+        set { holdToTalk = newValue == .hold && supportsHold ? true : nil }
+    }
+    var supportsHold: Bool {
+        guard let custom = chosenShortcut, custom.modifiers == 0 else { return true }
+        return custom.code != 57 && custom.code != 53
+    }
     var shortcutEnabled = false
     var shortcut = 0
     var autoInsert = false
@@ -113,6 +129,29 @@ struct Entry: Codable, Identifiable, Equatable {
     var date = Date()
     let text, model: String
     let seconds: Double
+
+    var menuPreview: String {
+        // Keep a single compact line, never split a composed emoji or carry a
+        // direction override into a native menu label. Copy the original text.
+        let clean = String(text.unicodeScalars.filter { !$0.properties.isBidiControl })
+        let line = clean.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !line.isEmpty else { return "Dictation" }
+        return line.count > 44 ? String(line.prefix(43)) + "…" : line
+    }
+
+    static func recents(last: Entry?, history: [Entry], days: Int, now: Date = Date()) -> [Entry] {
+        let head = last.map { [$0] } ?? []
+        guard days != 0 else { return head }
+        // A lazy Collection may evaluate its predicate repeatedly while
+        // forming a prefix. Keep identity checks inside one explicit pass.
+        var result = [Entry]()
+        for item in Store.retained(head + history, days: days, now: now) {
+            if result.contains(where: { $0.id == item.id }) { continue }
+            result.append(item)
+            if result.count == 4 { break }
+        }
+        return result
+    }
 }
 
 struct Store {

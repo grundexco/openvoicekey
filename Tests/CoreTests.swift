@@ -100,6 +100,7 @@ import Foundation
         let restored = try JSONDecoder().decode(SoundOptions.self, from: JSONEncoder().encode(oldSound))
         precondition(restored.profile == .glass && restored == oldSound)
         try preferences()
+        try guidedSetup()
         print("PASS · retention, cleanup, dictionary, 100 session cycles, catalog, hashes, WAV & cloud fixtures")
     }
 
@@ -161,9 +162,54 @@ import Foundation
         print("PASS · camera corner coverage, controls below hardware, side positions, Compact and flat displays")
     }
 
+    static func guidedSetup() throws {
+        var choice = Settings()
+        func launch(_ mic: Bool = true, _ model: Bool = true, _ type: Bool = true, _ key: Bool = true) -> SetupStep? {
+            SetupStep.launch(settings: choice, version: "new", microphone: mic, model: model, insertion: type, global: key)
+        }
+        precondition(choice.activation == .toggle && launch() == .microphone && choice.microphoneUID == nil)
+        choice.setupCompleted = true
+        precondition(launch() == .test && launch(false) == .microphone && launch(true,false) == .model)
+        precondition(launch(true,true,false,false) == .output && launch(true,true,true,false) == .hotkey)
+        choice.setupVersion = "new"
+        precondition(launch() == nil)
+        for output in Destination.allCases {
+            choice.output = output
+            precondition(launch(true,true,false,false) == (output.inserts ? .output : nil))
+        }
+        choice.activation = .hold
+        choice.microphoneUID = "studio"
+        choice.showMenuPreviews = false
+        let decoded = try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(choice))
+        precondition(decoded.activation == .hold && decoded.microphoneUID == "studio" && !decoded.showMenuPreviews)
+        choice.useCustomShortcut = true
+        for code: UInt32 in [53, 57] {
+            choice.customShortcut = KeyChord(code: code, modifiers: 0, label: "Special")
+            precondition(choice.activation == .toggle)
+        }
+        let devices = InputDevices(devices: [InputDevice(id: "b", name: "USB"), InputDevice(id: "a", name: "USB")], defaultID: "a")
+        precondition(devices.contains(nil) && devices.contains("b") && !devices.contains("c"))
+        let now = Date(timeIntervalSince1970: 3000000)
+        let latest = Entry(date: now, text: "New\n text \u{202e}here", model: "test", seconds: 1)
+        let old = Entry(date: now.addingTimeInterval(-86400), text: "Expired", model: "test", seconds: 1)
+        let recent = Entry(date: now.addingTimeInterval(-1), text: String(repeating: "👩🏽‍💻", count: 50), model: "test", seconds: 1)
+        precondition(latest.menuPreview == "New text here" && recent.menuPreview.count == 44 && recent.menuPreview.hasSuffix("…"))
+        let six = (0..<6).map { Entry(date: now, text: "Take \($0)", model: "local", seconds: 1) }
+        let four = Array(six.prefix(4))
+        precondition(Entry.recents(last: six.first, history: six, days: 7, now: now) == four)
+        precondition(Entry.recents(last: nil, history: six + six, days: 7, now: now) == four)
+        precondition(Entry.recents(last: six.first, history: [six[0], six[1], six[1]] + six, days: 7, now: now) == four)
+        precondition(Entry.recents(last: latest, history: [latest, old, recent], days: 1, now: now) == [latest,recent])
+        precondition(Entry.recents(last: nil, history: [old, recent], days: 1, now: now) == [recent])
+        precondition(Entry.recents(last: latest, history: [recent], days: 0, now: now) == [latest])
+        precondition(Entry.recents(last: nil, history: [recent], days: 0, now: now).isEmpty)
+        print("PASS · setup routing, old preferences, selected device, menu Unicode, preview privacy, expiry and History Off")
+    }
+
     static func preferences() throws {
         let legacy = Data(#"{"provider":"On device","localID":"base.en","cleanup":"Light","lexicon":"test","retention":7,"shortcutEnabled":true,"shortcut":2,"autoInsert":true,"autoCheck":false}"#.utf8)
         var prefs = try JSONDecoder().decode(Settings.self, from: legacy)
+        precondition(prefs.activation == .toggle && prefs.microphoneUID == nil && prefs.setupVersion == nil && prefs.showMenuPreviews)
         precondition(prefs.output == .cursor && prefs.badge.position == .notch && prefs.shortcut == 2)
         prefs.output = .review
         prefs.pasteFallback = false

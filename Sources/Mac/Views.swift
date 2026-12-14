@@ -62,6 +62,8 @@ struct MainView: View {
     @State private var sample = "Um, I need three things speed accuracy and privacy"
     @State private var key = ""
     @State private var recordingKey = false
+    @State private var choosingModel = false
+    @State private var pendingModel: String?
     @State private var previewCue: Cue?
     @State private var cueReset: Task<Void, Never>?
     private var hasAccess: Bool { app.insertionAllowed }
@@ -77,10 +79,12 @@ struct MainView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            navigation
-            Divider()
+            if app.page != .setup && app.page != .shortcutGuide {
+                navigation
+                Divider()
+            }
             VStack(spacing: 0) {
-                header
+                if app.page != .setup { header }
                 if !app.error.isEmpty {
                     HStack {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(theme.danger)
@@ -108,7 +112,7 @@ struct MainView: View {
                         }.disabled(!app.idle && app.page != .history)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 28).padding(.top, 4).padding(.bottom, 22)
-                    }.id(app.page.rawValue + app.preferences.rawValue)
+                    }.id(app.page.rawValue + app.preferences.rawValue + String(app.setupStep.rawValue))
                 }
                 if !app.notice.isEmpty {
                     Divider()
@@ -126,9 +130,12 @@ struct MainView: View {
             key = ""
             if next != .settings { app.preview(false) }
             if next != .dictate && next != .setup { app.notice = "" }
-            if next == .setup { app.refreshAccess() }
+            if next == .setup || next == .settings { app.refreshAccess() }
+            pendingModel = nil
+            if next != .models && next != .prompts { choosingModel = false }
             if next != .dictionary { app.spelling.leaveDictionary() }
         }
+        .onChange(of: app.setupStep) { _, _ in pendingModel = nil }
         .onChange(of: app.preferences) { _, next in
             if next != .recording { app.preview(false) }
             if next != .shortcut && app.tryingShortcut { app.setTryMode(false) }
@@ -153,7 +160,7 @@ struct MainView: View {
             category(.dictionary)
             category(.models)
             Spacer(minLength: 12)
-            if !app.setupReady || app.page == .setup || app.page == .shortcutGuide {
+            if !app.setupReady {
                 category(.setup)
             }
             category(.settings)
@@ -192,7 +199,7 @@ struct MainView: View {
                         !(app.page == .settings && app.preferences == .shortcut) {
                 Button("End shortcut test") { app.setTryMode(false) }
             } else if app.page == .settings && app.setupReady {
-                Button { app.page = .setup } label: { Label("Setup", systemImage: "checklist") }
+                Button { app.beginSetup() } label: { Label("Setup", systemImage: "checklist") }
             } else if app.page == .dictate {
                 if app.idle {
                     Button { app.update(\.sound.enabled, !app.settings.sound.enabled) } label: {
@@ -216,10 +223,8 @@ struct MainView: View {
             } else if app.page == .shortcutGuide {
                 Button("Back to Setup") { app.page = .setup }
                     .keyboardShortcut(.cancelAction)
-            } else if app.page == .setup {
-                Button { app.refreshAccess(); app.refreshShortcut() } label: {
-                    Label("Check again", systemImage: "arrow.clockwise")
-                }.buttonStyle(.plain).foregroundStyle(theme.secondary).disabled(!app.idle)
+            } else if app.page == .models && choosingModel {
+                Button("Back to Setup") { app.beginSetup(.model) }
             } else if app.page == .history && !app.history.isEmpty {
                 Button("Clear history…", role: .destructive) { deletingAll = true }.disabled(!app.idle)
             } else if app.page == .prompts {
@@ -229,58 +234,6 @@ struct MainView: View {
                     .disabled(app.busyID != nil || !app.idle)
             }
         }.padding(.horizontal, 28).frame(height: 76)
-    }
-
-    private func row<Actions: View>(_ icon: String, _ name: String, _ detail: String,
-                                    done: Bool, @ViewBuilder actions: () -> Actions) -> some View {
-        HStack(spacing: 14) {
-            Image(systemName: done ? "checkmark.circle.fill" : icon).font(.system(size: 17, weight: .medium))
-                .foregroundStyle(done ? accent : theme.secondary)
-                .frame(width: 34, height: 34)
-                .background((done ? accent : Color.primary).opacity(done ? 0.11 : 0.055), in: Circle())
-            VStack(alignment: .leading, spacing: 4) {
-                Text(name).font(.system(size: 14, weight: .semibold))
-                Text(detail).font(.callout).foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 1)
-            actions().fixedSize()
-        }.frame(minHeight: 48)
-    }
-
-    private var microphoneHelp: String {
-        switch app.micAccess {
-        case .authorized: return "Allowed"
-        case .denied: return "Enable OpenVoiceKey in Privacy & Security → Microphone."
-        case .restricted: return "Microphone access is restricted on this Mac."
-        default: return "Required for dictation"
-        }
-    }
-
-    private var insertionHelp: String {
-        if !hasAccess { return "Allow Accessibility to write into supported text fields. You can also review and copy here." }
-        if !app.settings.output.inserts { return "Accessibility allowed. Current output · " + app.settings.output.rawValue }
-        if app.scope != .global { return "Accessibility allowed. Enable the shortcut in other apps to insert text." }
-        if app.tryingShortcut {
-            if let found = app.cursorTest {
-                return found ? "Writable cursor found. No text was inserted." : "Couldn’t verify that field. Try a blank TextEdit document."
-            }
-            return "Tap the shortcut in an empty text field in another app to check its cursor. No text will be inserted."
-        }
-        return "Accessibility allowed"
-    }
-
-    private var shortcutHelp: String {
-        if app.tryingShortcut {
-            if app.scope == .global {
-                if app.trial.passed { return "Both taps worked in another app. End the test to dictate." }
-                return "\(app.trial.external) of 2 taps in another app. Switch to Finder to test. Mic off."
-            }
-            return "\(app.tapCount) taps in this window. Microphone off."
-        }
-        if app.scope == .local && needsInsertion { return "This window only. We’ll retry after you allow Accessibility." }
-        if app.scope == .local { return "This window only. Let macOS recognize taps in other apps." }
-        if app.scope == .off { return app.holdingModifier ? "Set up this key to work in other apps." : "Enable this shortcut or set up a single key." }
-        return app.verifiedShortcut ? "Verified in another app." : "All apps. Test two taps in another app with the microphone off."
     }
 
     private var shortcutGuide: some View {
@@ -386,92 +339,241 @@ struct MainView: View {
         }.fixedSize(horizontal: false, vertical: true)
     }
 
-    @ViewBuilder private var setup: some View {
-        if needsInsertion {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 14) {
-                    ApplicationReference().frame(width: 54, height: 54)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Insert at your cursor").font(.headline)
-                        Text("Allow Accessibility to type in other apps and use Right Option.")
-                            .font(.callout).foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
+    private var setupReadyForNext: Bool {
+        switch app.setupStep {
+        case .microphone: return app.microphoneReady
+        case .model: return app.ready && app.busyID == nil &&
+            (app.settings.provider != .local || pendingModel == nil || pendingModel == app.settings.localID)
+        case .output: return !app.settings.output.inserts || hasAccess
+        case .hotkey: return !app.settings.output.inserts || app.scope == .global
+        case .test: return app.setupReady
+        }
+    }
+
+    private var stepIcon: String {
+        switch app.setupStep {
+        case .microphone: return "mic"
+        case .model: return "waveform"
+        case .output: return "text.cursor"
+        case .hotkey: return "keyboard"
+        case .test: return app.trial.passed ? "checkmark.circle" : "checklist"
+        }
+    }
+
+    private var setup: some View {
+        let current = app.setupStep
+        let review = current == .test && app.upgradeReview
+        return VStack(alignment: .leading, spacing: 22) {
+            HStack {
+                Text(review ? "OpenVoiceKey \(app.setupVersion)" : "Setup · \(current.rawValue + 1) of \(SetupStep.allCases.count)")
+                    .font(.callout.weight(.medium)).foregroundStyle(theme.secondary)
+                if !review {
+                    ProgressView(value: Double(current.rawValue + 1), total: Double(SetupStep.allCases.count))
+                        .frame(width: 105).tint(accent).accessibilityLabel("Setup progress")
                 }
-                HStack {
-                    Button(app.accessRequested ? "Open Accessibility" : "Allow Accessibility…") { app.requestInsertion() }
-                        .buttonStyle(.borderedProminent).tint(primaryButton).controlSize(.large)
-                    if app.accessRequested {
+                Spacer()
+                Button("Set up later") { app.page = .dictate }.buttonStyle(.plain).foregroundStyle(theme.secondary)
+            }
+            HStack(spacing: 14) {
+                Image(systemName: stepIcon).font(.system(size: 23, weight: .medium))
+                    .foregroundStyle(accent).frame(width: 48, height: 48)
+                    .background(theme.selected, in: RoundedRectangle(cornerRadius: 14))
+                Text(review ? "Your dictation settings" : (current == .test && app.scope == .off ? "Ready to dictate" : current.title)).font(.system(size: 25, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .leading, spacing: 16) {
+                switch current {
+                case .microphone: microphoneChoice
+                case .model: speechChoice
+                case .output: outputChoice
+                case .hotkey: hotkeyChoice
+                case .test: practice
+                }
+            }.card(21)
+            HStack {
+                if review {
+                    Button("Review setup") { app.beginSetup() }
+                } else if current != .microphone {
+                    Button("Back") { app.setupNext(-1) }.disabled(app.busyID != nil)
+                }
+                Spacer()
+                if current == .test {
+                    if app.setupReady {
+                        Button("Go to Dictate") { app.finishSetup() }
+                            .buttonStyle(.borderedProminent).tint(primaryButton)
+                    } else {
+                        Button("Finish setup") { app.beginSetup(app.requiredSetup ?? .microphone) }
+                    }
+                } else if setupReadyForNext {
+                    Button("Continue") { app.setupNext(1) }
+                        .buttonStyle(.borderedProminent).tint(primaryButton)
+                }
+            }.controlSize(.large)
+        }.frame(maxWidth: 560).frame(maxWidth: .infinity)
+            .padding(.vertical, 32).frame(minHeight: 540)
+    }
+
+    @ViewBuilder private var microphoneChoice: some View {
+        if app.micAccess == .authorized {
+            Picker("Microphone", selection: app.binding(\.microphoneUID)) {
+                Text(app.inputs.label(nil)).tag(nil as String?)
+                ForEach(app.inputs.devices) { input in Text(input.name).tag(Optional(input.id)) }
+                if let uid = app.settings.microphoneUID, !app.inputs.contains(uid) {
+                    Text("Unavailable microphone").tag(Optional(uid))
+                }
+            }.disabled(app.inputs.devices.isEmpty)
+            if !app.microphoneReady {
+                Label("Reconnect your microphone or choose another.", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(accent)
+            } else if app.page == .setup {
+                Label("Microphone access allowed · Not recording", systemImage: "checkmark.circle")
+                    .font(.callout).foregroundStyle(theme.secondary)
+            }
+        } else if app.micAccess == .restricted {
+            Label("This Mac restricts microphone access.", systemImage: "lock")
+        } else {
+            Text(app.micAccess == .denied
+                 ? "Turn on OpenVoiceKey in Privacy & Security → Microphone."
+                 : "Allow access to choose a microphone. Recording starts only when you dictate.")
+                .fixedSize(horizontal: false, vertical: true)
+            Button(app.requestingMic ? "Waiting…" : app.micAccess == .denied ? "Open Microphone Settings" : "Allow microphone") {
+                app.requestMicrophone()
+            }.buttonStyle(.borderedProminent).tint(primaryButton).controlSize(.large).disabled(app.requestingMic)
+        }
+    }
+
+    @ViewBuilder private var speechChoice: some View {
+        if app.settings.provider == .local {
+            // Browsing a model that needs a download cannot disable a working
+            // selection. A completed and verified download selects it.
+            let modelID = Binding<String>(get: { pendingModel ?? app.settings.localID }, set: { id in
+                guard let choice = app.catalog.models.first(where: { $0.id == id }) else { return }
+                pendingModel = id
+                if app.installed(choice) { app.update(\.localID, id) }
+            })
+            Picker("On this Mac", selection: modelID) {
+                ForEach(app.catalog.models) { model in
+                    Text(model.title + " · " + model.size).tag(model.id)
+                }
+            }.disabled(app.busyID != nil)
+            if let model = app.catalog.models.first(where: { $0.id == modelID.wrappedValue }) {
+                Text(model.detail + " · Audio stays on this Mac").foregroundStyle(theme.secondary)
+                if app.installed(model) {
+                    Label("Ready offline", systemImage: "checkmark.circle")
+                } else if app.busyID == model.id {
+                    ProgressView(value: app.progress)
+                    Button("Cancel download") { app.cancelDownload() }
+                } else {
+                    Button("Download from Hugging Face · " + model.size) { app.download(model) }
+                        .buttonStyle(.borderedProminent).tint(primaryButton).disabled(app.busyID != nil)
+                }
+            }
+        } else {
+            Label(providerText, systemImage: "cloud").font(.headline)
+            Text("New recordings go to this provider. Fees and provider data policies apply.")
+        }
+        Button(app.settings.provider == .local ? "Other providers…" : "Manage provider…") {
+            choosingModel = true
+            app.page = .models
+        }.buttonStyle(.plain).foregroundStyle(accent).disabled(app.busyID != nil)
+    }
+
+    @ViewBuilder private var outputChoice: some View {
+        Picker("After dictation", selection: app.binding(\.output)) {
+            ForEach(Destination.allCases, id: \.self) { Text($0.title).tag($0) }
+        }
+        if app.settings.output.inserts {
+            if hasAccess {
+                Label("Accessibility allowed", systemImage: "checkmark.circle")
+            } else {
+                Text("Allow Accessibility so OpenVoiceKey can type in the text box you’re using.")
+                Button(app.accessRequested ? "Open Accessibility Settings" : "Allow Accessibility…") { app.requestInsertion() }
+                    .buttonStyle(.borderedProminent).controlSize(.large).tint(primaryButton)
+                if app.accessRequested {
+                    HStack {
+                        ApplicationReference().frame(width: 56, height: 56)
+                        Text("If OpenVoiceKey is missing, drag this icon into Accessibility. Turn it on and reopen if asked.")
+                            .foregroundStyle(theme.secondary).font(.callout)
                         Button("Show in Finder") { app.revealApplication() }
                     }
-                    Spacer()
-                    Button("Output options") { app.preferences = .shortcut; app.page = .settings }
-                        .buttonStyle(.plain).foregroundStyle(accent)
                 }
-                if app.accessRequested {
-                    Text("Already on? Remove the old OpenVoiceKey entry with −. Drag the icon above into Accessibility and turn it on. Choose Quit & Reopen if asked.")
-                        .font(.callout).foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-            }.card()
+                Button("Review here instead") { app.update(\.output, Destination.review) }
+                    .buttonStyle(.plain).foregroundStyle(accent)
+            }
         }
-        VStack(spacing: 12) {
-            row("mic", "Microphone", microphoneHelp, done: app.micAccess == .authorized) {
-                if app.micAccess != .authorized && app.micAccess != .restricted {
-                    Button(app.requestingMic ? "Waiting…" : (app.micAccess == .denied ? "Open Settings" : "Allow microphone")) {
-                        app.requestMicrophone()
-                    }.buttonStyle(.borderedProminent).tint(primaryButton).disabled(app.requestingMic)
-                }
-            }
-            Divider()
-            row("waveform", app.ready ? providerText : "Speech model",
-                app.settings.provider != .local ? (app.hasCloudKey ? "Your audio goes to " + app.settings.provider.rawValue + " for transcription." : "Save your provider’s API key in Models.") :
-                (app.ready ? "On this Mac" : "Download a free model or connect your own API key."),
-                done: app.ready) {
-                if !app.ready, app.settings.provider == .local, let model = app.local {
-                    Button(app.busyID == model.id ? "Downloading \(Int(app.progress * 100))%" : "Get \(model.title) · \(model.size)") {
-                        app.download(model)
-                    }.disabled(app.busyID != nil)
-                } else {
-                    Button("Models") { app.page = .models }
-                }
-            }
-        }.card()
-        VStack(spacing: 12) {
-            row("keyboard", app.chord, shortcutHelp, done: app.scope == .global && app.verifiedShortcut) {
-                if app.scope == .off {
-                    if !app.holdingModifier { Button("Enable") { app.enableShortcut() } }
-                    Button("Set up " + app.guideKey + "…") { app.showShortcutGuide() }
-                    Button("Change") { app.preferences = .shortcut; app.page = .settings }
-                } else {
-                    if app.scope == .local && !app.tryingShortcut && !needsInsertion {
-                        Button("Allow in other apps…") { app.allowModifier() }
-                            .buttonStyle(.borderedProminent).tint(primaryButton)
-                    }
-                    if app.scope == .local && !app.tryingShortcut && needsInsertion {
-                        Button("Change key") { app.preferences = .shortcut; app.page = .settings }
-                    }
-                    if !app.holdingModifier && !app.tryingShortcut {
-                        Button("Try Right Option…") { app.showShortcutGuide() }
-                    }
-                    Button(app.tryingShortcut ? "End test" : "Test key") { app.setTryMode(!app.tryingShortcut) }
-                }
-            }
-            if !needsInsertion {
-                Divider()
-                row("text.cursor", "Insert at cursor", insertionHelp,
-                    done: hasAccess && app.settings.output.inserts && app.scope == .global && app.cursorTest != false) {
-                    if !app.settings.output.inserts {
-                        Button("Use cursor") { app.update(\.output, Destination.cursor) }
-                    }
-                }
-            }
-        }.card()
-        Divider()
+        if app.settings.output != .cursor {
+            Text(app.settings.output.detail).font(.callout).foregroundStyle(theme.secondary)
+        }
+    }
+
+    private var activationChoice: some View {
+        HStack(spacing: 12) {
+            Picker("Mode", selection: app.binding(\.activation)) {
+                ForEach(Activation.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented).fixedSize().disabled(!app.settings.supportsHold || app.tryingShortcut)
+            Text(!app.settings.supportsHold ? "This key only toggles." :
+                    app.hold ? "Hold to talk. Release to finish." : "Tap to start. Tap again to finish.")
+                .font(.callout).foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder private var hotkeyChoice: some View {
         HStack {
-            Text(app.setupReady ? (app.settings.output.inserts ? "Ready to insert at the cursor." : "Ready · " + app.settings.output.rawValue) :
-                 "Finish later in Settings.").foregroundStyle(theme.secondary)
+            Text("Hotkey").fontWeight(.medium)
+            shortcutMenu
             Spacer()
-            Button(app.setupReady ? "Go to Dictate" : "Explore app") { app.finishSetup() }
-                .buttonStyle(.borderedProminent).controlSize(.large).tint(primaryButton)
+            Button("Record shortcut…") { recordingKey = true }
+        }
+        activationChoice
+        Divider()
+        if app.scope == .off {
+            Button("Enable " + app.chord) { app.enableShortcut() }
+                .buttonStyle(.borderedProminent).tint(primaryButton).controlSize(.large)
+        } else if app.scope == .local {
+            accessRow
+        } else {
+            Label("Hotkey enabled · All apps", systemImage: "checkmark.circle")
+        }
+        if !app.holdingModifier && app.settings.chosenShortcut?.modifiers == 0 {
+            Text("This key replaces its usual action while enabled.").foregroundStyle(accent)
+        }
+        if !app.settings.output.inserts && app.scope == .off {
+            Text("You can also start with the microphone button.").font(.callout).foregroundStyle(theme.secondary)
+        } else if app.settings.output.inserts && app.scope != .global {
+            Button("Use the microphone button and review here") { app.update(\.output, Destination.review) }
+                .buttonStyle(.plain).foregroundStyle(accent)
+        }
+    }
+
+    @ViewBuilder private var practice: some View {
+        Grid(alignment: .leading, horizontalSpacing: 26, verticalSpacing: 11) {
+            GridRow { Text("Microphone").foregroundStyle(theme.secondary); Text(app.inputs.label(app.settings.microphoneUID)) }
+            GridRow { Text("Speech model").foregroundStyle(theme.secondary); Text(providerText) }
+            GridRow { Text("After dictation").foregroundStyle(theme.secondary); Text(app.settings.output.title) }
+            GridRow {
+                Text("Hotkey").foregroundStyle(theme.secondary)
+                Text(app.scope == .off ? "Off" : app.chord + " · " + app.settings.activation.rawValue).fontWeight(.medium)
+            }
+        }
+        if app.scope != .off {
+            Divider()
+            HStack {
+                Label(app.tryingShortcut ? "Microphone off · No typing" : "Optional · Microphone off", systemImage: "mic.slash")
+                    .font(.callout).foregroundStyle(theme.secondary)
+                Spacer()
+                Button(app.tryingShortcut ? "End test" : "Test hotkey") { app.setTryMode(!app.tryingShortcut) }
+            }
+            if app.tryingShortcut {
+                Text(app.testingHold ? "Hotkey down. Release to finish." :
+                    app.trial.passed ? "Hotkey confirmed in another app." :
+                    app.scope == .local ? "This window only · \(app.tapCount) events" :
+                    (app.hold ? "Hold \(app.chord) in another app, then release." :
+                        "Tap \(app.chord) twice in another app · \(min(2,app.trial.external))/2"))
+                if let cursor = app.cursorTest {
+                    Label(cursor ? "Text box detected" : "Click in a text box and try again.",
+                          systemImage: cursor ? "checkmark.circle" : "text.cursor").foregroundStyle(theme.secondary)
+                }
+            }
         }
     }
 
@@ -521,8 +623,10 @@ struct MainView: View {
             }
             if app.idle && app.canRecord && !app.tryingShortcut {
                 HStack(spacing: 8) {
+                    Text("Hotkey").foregroundStyle(theme.secondary)
                     shortcutMenu
-                    Text(app.scope.rawValue).font(.callout).foregroundStyle(theme.secondary)
+                    Text(app.scope == .off ? "Off" : app.settings.activation.rawValue + " · " + app.scope.rawValue)
+                        .font(.callout).foregroundStyle(theme.secondary)
                     if app.scope == .off { Button("Enable") { app.enableShortcut() } }
                 }
             }
@@ -533,7 +637,7 @@ struct MainView: View {
     }
 
     private var headline: String {
-        if app.tryingShortcut { return app.tapCount == 0 ? "Tap " + app.chord : "Shortcut detected" }
+        if app.tryingShortcut { return app.tapCount == 0 ? (app.hold ? "Hold " : "Tap ") + app.chord : "Hotkey detected" }
         if app.idle && !app.canRecord { return "Finish setup" }
         if app.idle { return "Start dictation" }
         return app.statusText + (app.phase == .listening ? "" : "…")
@@ -541,9 +645,9 @@ struct MainView: View {
 
     private var subtitle: String {
         if app.tryingShortcut { return "Mic off · Click the keyboard to finish." }
-        if app.idle && !app.canRecord { return app.ready ? "Allow the microphone in Setup to begin." : "Set up your transcription model to begin." }
+        if app.idle && !app.canRecord { return app.microphoneReady ? "Choose a speech model." : "Check your microphone." }
         if app.confirmingCancel { return "Press Esc again to cancel this dictation." }
-        if app.phase == .listening { return "Tap again to finish · Esc twice to discard" }
+        if app.phase == .listening { return app.recordingByHold ? "Release to finish · Esc twice to discard" : "Stop to finish · Esc twice to discard" }
         if app.editing { return "Applying your instructions with " + app.settings.provider.editor }
         if !app.idle { return "" }
         if app.settings.provider != .local { return "Your recording will go to " + app.settings.provider.rawValue + "." }
@@ -561,7 +665,7 @@ struct MainView: View {
 
     private func recordAction() {
         if app.tryingShortcut { app.setTryMode(false) }
-        else if !app.canRecord && app.idle { app.page = .setup }
+        else if !app.canRecord && app.idle { app.beginSetup(app.requiredSetup ?? .microphone) }
         else if app.phase == .decoding || app.phase == .starting { app.cancel() }
         else { app.toggle() }
     }
@@ -580,7 +684,7 @@ struct MainView: View {
             if app.page == .dictate {
                 Divider()
                 if app.scope != .off {
-                    Button("Test key") { app.setTryMode(true) }
+                    Button("Test hotkey") { app.setTryMode(true) }
                     Button("Turn off") { app.update(\.shortcutEnabled, false) }
                 }
                 Button("Shortcut settings…") { app.preferences = .shortcut; app.page = .settings }
@@ -598,13 +702,14 @@ struct MainView: View {
 
     private var shortcutLine: some View {
         HStack(spacing: 12) {
+            Text("Hotkey").fontWeight(.medium)
             shortcutMenu
             Image(systemName: app.scope == .global ? "checkmark.circle" : (app.scope == .local ? "macwindow" : "minus.circle"))
                 .font(.system(size: 12)).foregroundStyle(theme.secondary).accessibilityHidden(true)
             Text(app.scope.rawValue).font(.callout).foregroundStyle(theme.secondary).fixedSize()
             Spacer(minLength: 2)
             if app.scope != .off {
-                Button(app.tryingShortcut ? "End test" : "Test key") { app.setTryMode(!app.tryingShortcut) }
+                Button(app.tryingShortcut ? "End test" : "Test hotkey") { app.setTryMode(!app.tryingShortcut) }
                     .disabled(!app.idle)
                 if !app.tryingShortcut {
                     Button("Turn off") { app.update(\.shortcutEnabled, false) }.disabled(!app.idle)
@@ -631,7 +736,7 @@ struct MainView: View {
         HStack {
             Text("Accessibility is off. Use Copy for now.").font(.callout)
             Spacer()
-            Button("Allow insertion…") {
+            Button("Allow typing…") {
                 app.requestInsertion()
             }
         }
@@ -689,7 +794,7 @@ struct MainView: View {
             }.fixedSize()
             Spacer()
             Picker("Send to", selection: app.binding(\.output)) {
-                ForEach(Destination.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                ForEach(Destination.allCases, id: \.self) { Text($0.title).tag($0) }
             }.fixedSize()
         }.disabled(!app.idle)
     }
@@ -698,7 +803,8 @@ struct MainView: View {
         let selected = app.page == page || (page == .setup && app.page == .shortcutGuide)
             || (page == .models && app.page == .prompts)
         return Button {
-            app.page = page
+            if page == .setup { app.beginSetup(app.requiredSetup ?? .microphone) }
+            else { app.page = page }
         } label: {
             HStack(spacing: 9) {
                 Image(systemName: page.icon).frame(width: 18)
@@ -901,7 +1007,10 @@ struct MainView: View {
         switch app.preferences {
         case .shortcut:
             VStack(alignment: .leading, spacing: 15) {
+                microphoneChoice
+                Divider()
                 shortcutLine
+                activationChoice
                 Divider()
                 if app.scope == .local && !needsInsertion { accessRow }
                 if !app.holdingModifier && app.settings.chosenShortcut?.modifiers == 0 {
@@ -912,13 +1021,13 @@ struct MainView: View {
                     if app.chord != "Right Option" { Button(app.scope == .global && !app.holdingModifier ? "Try Right Option…" : "Use Right Option") { app.useRightOption() } }
                 }.disabled(app.tryingShortcut)
                 if app.tryingShortcut {
-                    Label(app.tapCount > 0 ? "Taps detected · \(app.tapCount) · Microphone off." : "Tap \(app.chord) to test. Microphone off.",
+                    Label(app.tapCount > 0 ? "Hotkey detected · Microphone off" : (app.hold ? "Hold " : "Tap ") + app.chord + " to test · Microphone off",
                           systemImage: "keyboard").foregroundStyle(accent)
                 }
             }.card()
             VStack(alignment: .leading, spacing: 10) {
                 Picker("After dictation", selection: app.binding(\.output)) {
-                    ForEach(Destination.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    ForEach(Destination.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 if app.settings.output != .cursor && app.settings.output != .review {
                     Text(app.settings.output.detail).fixedSize(horizontal: false, vertical: true)
@@ -1068,6 +1177,8 @@ struct MainView: View {
             }
         case .privacy:
             VStack(alignment: .leading, spacing: 10) {
+                Toggle("Show dictation previews in the menu bar", isOn: app.binding(\.showMenuPreviews))
+                Divider()
                 Text("Local history").font(.headline)
                 Picker("Keep text for", selection: app.binding(\.retention)) {
                     Text("Off").tag(0); Text("1 day").tag(1); Text("7 days").tag(7); Text("30 days").tag(30)

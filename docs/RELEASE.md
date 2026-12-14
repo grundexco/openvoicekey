@@ -1,8 +1,10 @@
 # Mac installation and recovery
 
-**Status · 0.11.0 (15) is a local rehearsal.** The public preview is older. The rehearsal is ad hoc signed. No public distribution or broad editor compatibility claim is approved.
+**Status · 0.12.0 (16) is a local rehearsal.** The public preview is older. The rehearsal is ad hoc signed. No public distribution or broad editor compatibility claim is approved.
 
 ## What changed
+
+First launch guides you through microphone, model, destination, hotkey and a microphone-off test. On upgrade, a working configuration gets a short review. Choose Toggle or Hold in General. The menu previews the latest take and up to three previous results. Turn previews off in Settings → Privacy.
 
 The sidebar keeps Dictate, History, Dictionary, Models and Settings. Setup is visible until ready and remains available from Settings. Prompts live in Models. General includes shortcut and output.
 
@@ -18,7 +20,7 @@ Use a single copy at a time. Development and release have separate bundle identi
 
 ## If something goes wrong
 
-- **No words appeared.** Look at the destination before pasting again. Paste sent means a command was posted. Verify the actual text, then use Copy latest transcript or Dictate if needed. Keep the intended empty caret in focus after Stop. Selected, secure or unverifiable fields are refused. Automatic stop does not choose a destination.
+- **No words appeared.** Look at the destination before pasting again. Paste sent means a command was posted. Verify the actual text, then use Copy latest or Dictate if needed. Keep the intended empty caret in focus after Stop. Selected, secure or unverifiable fields are refused. Automatic stop does not choose a destination.
 - **A copy changed while you were waiting.** The new copy takes priority. Review the transcript and copy it manually. When automatic insertion is unsuitable, choose Review or Second clipboard.
 - **Right Option only works inside the app.** Keep a working chord while running the microphone-off test in Setup. Verify two taps outside the app. If the status and the Settings switch differ, check which copy is running. Check Accessibility separately for insertion. A typed chord while holding Option should never start capture.
 - **The microphone stops or the input disappears.** Check Sound → Input, reconnect the device and try a new take. A cancelled or interrupted recording is not archived. A successfully recognized transcript remains available when optional editing fails.

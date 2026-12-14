@@ -19,7 +19,7 @@ struct ModifierTap {
         return (0...1.5).contains(ProcessInfo.processInfo.systemUptime - down.time)
     }
 
-    private static var activityCount: UInt32 {
+    static var activityCount: UInt32 {
         [CGEventType.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown].reduce(UInt32(0)) {
             $0 &+ CGEventSource.counterForEventType(.combinedSessionState, eventType: $1)
         }
@@ -72,6 +72,47 @@ struct ModifierTap {
             down = (code, count, time)
         }
         return nil
+    }
+}
+
+enum HoldEdge { case began, ended, interrupted }
+
+// A modifier is also used for typing. Arm only a deliberate solo hold, and
+// never treat a quick tap, repeat or the release of a different key as Stop.
+struct ModifierHold {
+    private var count: UInt32?
+    private var blocked = false
+    private(set) var active = false
+    var pending: Bool { count != nil && !active }
+    var engaged: Bool { count != nil }
+
+    mutating func flags(code: UInt16, target: UInt16, flags: NSEvent.ModifierFlags, count: UInt32) -> HoldEdge? {
+        let pressed = flags.intersection([.control, .shift, .option, .command, .function])
+        if pressed.isEmpty {
+            let wasActive = active
+            self = Self()
+            return wasActive ? (code == target ? .ended : .interrupted) : nil
+        }
+        guard !blocked, code == target, let flag = ModifierTap.flags[target]?.0, pressed == flag else {
+            return abort()
+        }
+        if self.count == nil { self.count = count }
+        return nil
+    }
+
+    mutating func confirm(count: UInt32, keyDown: Bool) -> HoldEdge? {
+        guard pending else { return nil }
+        guard self.count == count, keyDown else { return abort() }
+        active = true
+        return .began
+    }
+
+    mutating func abort() -> HoldEdge? {
+        let wasActive = active
+        count = nil
+        active = false
+        blocked = true
+        return wasActive ? .interrupted : nil
     }
 }
 
@@ -171,6 +212,86 @@ final class Shortcut {
         if localMonitor != nil { scope = .local }
     }
     var action: (() -> Void)?
+    var onHold: ((HoldEdge) -> Void)?
+    var usesHold = false {
+        didSet {
+            if oldValue == usesHold { return }
+            resetHold()
+            held = false
+            tap = ModifierTap()
+        }
+    }
+    private var modifierHold = ModifierHold()
+    private var gestureID: UInt32 = 0
+    private var holdTimer: DispatchWorkItem?
+    private var simulated = false
+
+    private func emit(_ event: HoldEdge?) {
+        guard let event else { return }
+        if scope == .global {
+            let registered = generation, gesture = gestureID
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == registered, self.gestureID == gesture, self.usesHold else { return }
+                self.onHold?(event)
+            }
+        } else { onHold?(event) }
+    }
+
+    func discardGesture() {
+        resetHold()
+        tap = ModifierTap()
+        held = false
+    }
+
+    private func resetHold() {
+        gestureID &+= 1
+        holdTimer?.cancel()
+        holdTimer = nil
+        let wasHolding = modifierHold.active || (held && listeningFor == nil)
+        modifierHold = ModifierHold()
+        if wasHolding { onHold?(.interrupted) }
+    }
+
+    private func modifier(_ code: UInt16, flags: NSEvent.ModifierFlags) {
+        guard let choice = listeningFor else { return }
+        let target = UInt16(choice.code)
+        let pending = modifierHold.pending
+        let edge = modifierHold.flags(code: code, target: target, flags: flags,
+                                      count: simulated ? 0 : ModifierTap.activityCount)
+        if !modifierHold.pending {
+            holdTimer?.cancel()
+            holdTimer = nil
+        } else if !pending {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.usesHold, self.modifierHold.pending else { return }
+                let down = self.simulated || self.scope == .local ||
+                    CGEventSource.keyState(.combinedSessionState, key: target)
+                let event = self.modifierHold.confirm(count: self.simulated ? 0 : ModifierTap.activityCount, keyDown: down)
+                self.emit(event)
+            }
+            holdTimer = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(180), execute: work)
+        }
+        emit(edge)
+    }
+
+    private func modifier(_ event: NSEvent) {
+        if usesHold { modifier(event.keyCode, flags: event.modifierFlags) }
+        else { deliverModifier(tap.receive(event)) }
+    }
+
+    // A missed release must never let a take run to the recording limit.
+    func checkHold() {
+        guard usesHold, !simulated, scope == .global, modifierHold.active, let choice = listeningFor else { return }
+        if !connected || !CGEventSource.keyState(.combinedSessionState, key: UInt16(choice.code)) {
+            let event = modifierHold.abort()
+            emit(event)
+        }
+    }
+
+    func interruptedLocalHold() {
+        if usesHold && scope == .local { resetHold() }
+    }
 
     static func chord(for settings: Settings) -> KeyChord? {
         if let custom = settings.chosenShortcut { return custom.valid ? custom : nil }
@@ -207,7 +328,7 @@ final class Shortcut {
 
     // In-app modifier taps do not need Accessibility or Input Monitoring. Use
     // one delivery path at a time, even when the foreground application changes.
-    var inGesture: Bool { tap.inGesture }
+    var inGesture: Bool { usesHold ? (modifierHold.engaged || held) : tap.inGesture }
 
     var connected: Bool {
         guard scope == .global && listeningFor != nil else { return scope != .off }
@@ -220,9 +341,9 @@ final class Shortcut {
         // Leave the system event callback before doing anything that can block,
         // such as asking a foreground app for its insertion point.
         if scope == .global {
-            let registered = generation
+            let registered = generation, gesture = gestureID
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.generation == registered else { return }
+                guard let self, self.generation == registered, self.gestureID == gesture else { return }
                 self.action?()
             }
         } else {
@@ -240,10 +361,16 @@ final class Shortcut {
                 let owner = Unmanaged<Shortcut>.fromOpaque(context).takeUnretainedValue()
                 if kind == .tapDisabledByTimeout || kind == .tapDisabledByUserInput {
                     owner.tap = ModifierTap()
+                    let event = owner.modifierHold.abort()
+                    owner.emit(event)
                     if let port = owner.eventTap { CGEvent.tapEnable(tap: port, enable: true) }
                 } else if kind == .flagsChanged {
-                    let key = owner.tap.receive(event)
-                    owner.deliverModifier(key)
+                    if owner.usesHold {
+                        owner.modifier(UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode)),
+                                       flags: NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue)))
+                    } else {
+                        owner.deliverModifier(owner.tap.receive(event))
+                    }
                 }
                 return Unmanaged.passUnretained(event)
             }, userInfo: Unmanaged.passUnretained(self).toOpaque())
@@ -260,8 +387,7 @@ final class Shortcut {
             }
         }
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
-            let key = self?.tap.receive(event)
-            self?.deliverModifier(key)
+            self?.modifier(event)
             return event
         }
         guard localMonitor != nil else { throw Problem("Couldn’t listen for modifier taps. Try another shortcut.") }
@@ -272,8 +398,7 @@ final class Shortcut {
         if !inAppOnly && AXIsProcessTrusted() {
             globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
                 guard let self else { return }
-                let key = self.tap.receive(event)
-                self.deliverModifier(key)
+                self.modifier(event)
             }
             if globalMonitor != nil { scope = .global }
         }
@@ -289,6 +414,7 @@ final class Shortcut {
     func register(_ choice: KeyChord?, inAppOnly: Bool = false) throws {
         disable()
         guard let choice, choice.valid else { throw Problem("Choose another shortcut.") }
+        simulated = inAppOnly
         if choice.modifierOnly {
             listeningFor = choice
             try watchModifiers(inAppOnly: inAppOnly)
@@ -321,12 +447,14 @@ final class Shortcut {
     }
 
     func receive(pressed: Bool) {
-        let fresh = pressed && !held
+        guard pressed != held else { return }
         held = pressed
-        if fresh { action?() }
+        if usesHold { emit(pressed ? .began : .ended) }
+        else if pressed { action?() }
     }
 
     func disable() {
+        resetHold()
         if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
         globalMonitor = nil
         if let localMonitor { NSEvent.removeMonitor(localMonitor) }

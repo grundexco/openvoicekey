@@ -4,11 +4,17 @@ Use test-owned data only. Keep logs, audio, API keys, screenshots of personal wo
 
 ## Formatting and navigation
 
-Use the examples in [FormattingTests](../Tests/FormattingTests.swift) to compare Natural and Faithful. In Dictionary try a list, a multi-part instruction, a correction and a command. Disable optional editing. Use three takes in a disposable document. Start with “Please check whether.”, then “The café opens.” and “The door is blue.” Verify one joined phrase and a new sentence, unchanged adjacent text, and standalone entries in History. With Insert and copy check the leading space. Repeat after moving the cursor, switching field or window, changing the destination, cancelling, choosing Faithful and waiting 90 seconds.
+Use the examples in [FormattingTests](../Tests/FormattingTests.swift) to compare Natural and Faithful. In Dictionary try a list, a multi-part instruction, a correction and a command. Disable optional editing. Use three takes in a disposable document. Start with “Please check whether.”, then “The café opens.” and “The door is blue.” Verify one joined phrase and a new sentence, unchanged adjacent text, and standalone entries in History. With Type and copy check the leading space. Repeat after moving the cursor, switching field or window, changing the destination, cancelling, choosing Faithful and waiting 90 seconds.
 
 With Adapt to typed text off, typing text first should leave the dictated capitalization alone. Enable it only in the disposable profile. Check spaces, line breaks, punctuation on the right, protected fields, unsupported editors, unavailable ranges and a moved caret. No field text belongs in logs, model requests or history.
 
 Check the five everyday sidebar actions, the conditional Setup entry, Settings → Setup, the Command-comma shortcut, General, Indicator, Sounds, Privacy, History retention and Models → Prompts. Check the centered record button before the first result and the compact controls afterwards. Confirm light and dark at 804 × 592 and 912 × 654. The scored benchmark uses Faithful for raw recognition. The 500 additional endurance cycles use Natural.
+
+### Guided setup, input selection and the menu
+
+Use separate disposable profiles for first launch, upgrade and normal relaunch. Confirm a ready upgrade shows one review, missing permission routes to the relevant step, and an unfinished setup can be skipped and reopened. Simulate a missing selected input. Test physical USB and built-in selection only with authorization. Confirm the audio actually comes from the selected source, system defaults are unchanged and disconnects never send an unintended take. Check rapid releases during startup and changing focus in both Toggle and Hold.
+
+Open the menu with six synthetic entries, including the latest ID twice. Check exactly four distinct rows. Copy each, compare the full Unicode payload on an isolated board and check the history action. Repeat with previews hidden, retention disabled and expired rows. Test native menu geometry and VoiceOver separately on supported macOS versions.
 
 ## Reproducible checks
 
@@ -36,7 +42,7 @@ Only with existing Accessibility and event posting access, run the disposable in
 
 ## Camera and desktop check
 
-Use **Indicator → Below the notch → Show preview** with the microphone off. On a notched Mac, use a light menu background. Check both sides of the camera as the preview opens and closes. The sides should stay continuous, with no light wedges or step at the menu bar. Open Mission Control, show the desktop and switch Spaces. Check that the indicator stays anchored and never takes keyboard focus. Try Left, Center and Right with all three styles. Check that the timer, levels and single Stop control remain visible below the camera. Repeat with Reduce Motion, a side Dock, scaled display mode, a full-screen test window and a flat external display.
+Use **Settings → Indicator → Below the notch → Show preview** with the microphone off. On a notched Mac, use a light menu background. Check both sides of the camera as the preview opens and closes. The sides should stay continuous, with no light wedges or step at the menu bar. Open Mission Control, show the desktop and switch Spaces. Check that the indicator stays anchored and never takes keyboard focus. Try Left, Center and Right with all three styles. Check that the timer, levels and single Stop control remain visible below the camera. Repeat with Reduce Motion, a side Dock, scaled display mode, a full-screen test window and a flat external display.
 
 The automated panel check samples the test view’s own pixels, panel coordinates, collection behavior and animation. It cannot see the physical cutout or verify a real Mission Control gesture. Record these separately.
 
@@ -54,7 +60,7 @@ Use both macOS 14 on an older supported Apple silicon Mac and current macOS on t
 | Firefox | Same local web fixtures, short and long | Separate |
 | Codex | Empty disposable composer, never submit | Separate |
 
-For each of the first five destinations, cross five routes, two lengths, two contents and two outputs. The routes are stable focus, switching to the target just before Stop, returning to the target within 100 ms of Stop, two windows in one process and delayed browser focus or native field activation. Lengths are 20 and 1,214 characters. Content is ASCII or Unicode including accents and emoji. Outputs are Insert at cursor and Insert and copy. Use a known-text fixture to isolate delivery from recognition. Compare against the exact received transcript when testing speech separately. Start at a marked caret with text before and after. After delivery, leave and refocus the editor. Verify exactly one surviving insertion and unchanged adjacent text. Remove only the synthetic text. Never press Return in a composer.
+For each of the first five destinations, cross five routes, two lengths, two contents and two outputs. The routes are stable focus, switching to the target just before Stop, returning to the target within 100 ms of Stop, two windows in one process and delayed browser focus or native field activation. Lengths are 20 and 1,214 characters. Content is ASCII or Unicode including accents and emoji. Outputs are Type in the active text box and Type and copy. Use a known-text fixture to isolate delivery from recognition. Compare against the exact received transcript when testing speech separately. Start at a marked caret with text before and after. After delivery, leave and refocus the editor. Verify exactly one surviving insertion and unchanged adjacent text. Remove only the synthetic text. Never press Return in a composer.
 
 Classify each first attempt as persisted exactly once, recoverable fallback, duplicate, wrong target, lost result or other failure. A sent Paste, a successful AX status and an unchanged clipboard cannot establish persistence. Require at least 39/40 in every named target, 198/200 overall, and no safety violations. Record Firefox and Codex separately. The fixture WebKit view is not Safari, Firefox or Chromium.
 

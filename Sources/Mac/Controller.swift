@@ -65,7 +65,71 @@ enum BadgeMessage: Equatable {
     @Published private(set) var cursorTest: Bool?
     @Published private(set) var hasCloudKey = false
     @Published private(set) var accessRequested = false
-    var canRecord: Bool { micAccess == .authorized && ready }
+    @Published private(set) var inputs = InputDevices()
+    @Published private(set) var setupStep = SetupStep.microphone
+    @Published private(set) var testingHold = false
+    private var heldSession: UUID?
+    var microphoneReady: Bool { micAccess == .authorized && inputs.contains(settings.microphoneUID) }
+    var canRecord: Bool { microphoneReady && ready }
+    var recordingByHold: Bool { heldSession == session.token }
+    var hold: Bool { settings.activation == .hold }
+    var setupVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev" }
+    var upgradeReview: Bool {
+        settings.setupCompleted == true && settings.setupVersion != setupVersion && setupReady
+    }
+    var requiredSetup: SetupStep? {
+        SetupStep.launch(settings: settings, version: setupVersion, microphone: microphoneReady,
+                         model: ready, insertion: insertionAllowed, global: scope == .global)
+    }
+
+    func refreshInputs() {
+        guard !testing, idle else { return }
+        let list = micAccess == .authorized ? AudioInputs.devices() : InputDevices()
+        if inputs != list { inputs = list }
+    }
+
+    func beginSetup(_ step: SetupStep = .microphone) {
+        guard idle else { return }
+        setTryMode(false)
+        setupStep = step
+        page = .setup
+        refreshAccess()
+    }
+
+    func setupNext(_ direction: Int) {
+        guard idle, page == .setup, let step = SetupStep(rawValue: setupStep.rawValue + direction) else { return }
+        setTryMode(false)
+        setupStep = step
+    }
+
+    func interruptLocalHold() { shortcut.interruptedLocalHold() }
+
+    private func receiveHold(_ edge: HoldEdge) {
+        guard hold, !capturingKey, !shuttingDown else { return }
+        if tryingShortcut {
+            if edge == .began { testingHold = true }
+            else {
+                if edge == .ended && testingHold {
+                    let outside = !NSApp.isActive
+                    trial.record(scope: scope, outside: outside)
+                    recordTrial(scope: scope, outside: outside)
+                }
+                testingHold = false
+            }
+            return
+        }
+        switch edge {
+        case .began:
+            guard idle, page != .setup, page != .shortcutGuide else { return }
+            toggle(fromShortcut: true)
+            heldSession = phase == .listening || phase == .starting ? session.token : nil
+        case .ended, .interrupted:
+            guard heldSession == session.token else { return }
+            heldSession = nil
+            if edge == .interrupted || phase == .starting { cancel(silent: true) }
+            else if phase == .listening { stop(fromShortcut: true) }
+        }
+    }
     var setupReady: Bool {
         canRecord && (!settings.output.inserts || (insertionAllowed && scope == .global))
     }
@@ -125,6 +189,9 @@ enum BadgeMessage: Equatable {
     @Published var page = Page.dictate {
         didSet {
             if page != oldValue && tryingShortcut { setTryMode(false) }
+            if idle && page != oldValue && (oldValue == .setup || oldValue == .shortcutGuide) { shortcut.discardGesture() }
+            // The permission guide explicitly checks two taps even in Hold.
+            shortcut.usesHold = hold && page != .shortcutGuide
             if oldValue == .shortcutGuide && page != .shortcutGuide {
                 candidate.disable()
                 candidate.action = nil
@@ -170,7 +237,12 @@ enum BadgeMessage: Equatable {
     init(store: Store, bundled: Catalog, testing: Bool = false) throws {
         self.store = store
         self.testing = testing
-        var saved = try store.load(Settings.self, "settings.json") ?? Settings()
+        let existing = try store.load(Settings.self, "settings.json")
+        var saved = existing ?? Settings()
+        if existing == nil {
+            saved.customShortcut = Shortcut.rightOption
+            saved.useCustomShortcut = true
+        }
         var models = bundled
         if let data = try? Data(contentsOf: store.file("catalog.json")),
            let cached = try? Catalog.parse(data), cached.version > bundled.version { models = cached }
@@ -186,6 +258,8 @@ enum BadgeMessage: Equatable {
         // Off must clear even a malformed history file. Never decode old
         // content when the persisted policy says not to retain any.
         history = try store.initialHistory(days: saved.retention)
+        shortcut.usesHold = hold
+        shortcut.onHold = { [weak self] in self?.receiveHold($0) }
         shortcut.action = { [weak self] in
             guard let self else { return }
             if self.tryingShortcut || self.page == .shortcutGuide {
@@ -196,16 +270,16 @@ enum BadgeMessage: Equatable {
                 self.recordTrial(scope: self.scope, outside: !NSApp.isActive)
             } else if self.escapeIsToggle && !self.idle {
                 self.pressEscape()
-            } else { self.toggle(fromShortcut: true) }
+            } else if self.page != .setup { self.toggle(fromShortcut: true) }
         }
         if !testing {
             hasCloudKey = Secrets.hasKey(saved.provider)
             if saved.shortcutEnabled { applyShortcut() }
             refreshAccess()
-            if saved.setupCompleted != true || !setupReady { page = .setup }
+            if let step = requiredSetup { setupStep = step; page = .setup }
             let resume = consumeShortcutResume()
             if CommandLine.arguments.contains("--setup") {
-                page = .setup
+                beginSetup()
             } else if resume || CommandLine.arguments.contains("--shortcut-setup") {
                 showShortcutGuide()
                 requestedListening = resume
@@ -222,6 +296,8 @@ enum BadgeMessage: Equatable {
     func setTryMode(_ enabled: Bool) {
         guard idle else { return }
         if badgeMessage?.isTrial == true { dismissMessage() }
+        shortcut.discardGesture()
+        testingHold = false
         tryingShortcut = enabled && scope != .off
         trial = ShortcutTrial()
         cursorTest = nil
@@ -233,6 +309,7 @@ enum BadgeMessage: Equatable {
         let audio = AVCaptureDevice.authorizationStatus(for: .audio)
         let insertion = AXIsProcessTrusted()
         if micAccess != audio { micAccess = audio }
+        refreshInputs()
         if insertionAllowed != insertion { insertionAllowed = insertion }
         repairShortcutIfNeeded()
     }
@@ -276,7 +353,7 @@ enum BadgeMessage: Equatable {
 
     func requestInsertion() {
         guard !testing, idle else { return }
-        if settings.output.inserts { page = .setup }
+        if settings.output.inserts { beginSetup(.output) }
         if !accessRequested && !AXIsProcessTrusted() {
             accessRequested = true
             _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
@@ -287,7 +364,12 @@ enum BadgeMessage: Equatable {
     func finishSetup() {
         guard idle else { return }
         setTryMode(false)
-        if setupReady { update(\.setupCompleted, true) }
+        if setupReady {
+            var next = settings
+            next.setupCompleted = true
+            next.setupVersion = setupVersion
+            save(next)
+        }
         page = .dictate
     }
 
@@ -344,7 +426,7 @@ enum BadgeMessage: Equatable {
             guard scope == .global, holdingModifier else { return }
             verifiedShortcut = true
         }
-        if setupReady { finishSetup() } else { page = .setup }
+        if setupReady { finishSetup() } else { beginSetup(requiredSetup ?? .test) }
     }
 
     // During macOS Quit & Reopen, resume the mic-off test once. Save only
@@ -417,7 +499,7 @@ enum BadgeMessage: Equatable {
     private func save(_ next: Settings, requireGlobal: Bool = false) {
         let changed = settings.shortcutEnabled != next.shortcutEnabled || Shortcut.chord(for: settings) != Shortcut.chord(for: next)
         let register = changed && !capturingKey
-        if changed { setTryMode(false); verifiedShortcut = false }
+        if changed || next.activation != settings.activation { setTryMode(false); verifiedShortcut = false }
         if register && next.shortcutEnabled {
             do {
                 try shortcut.register(Shortcut.chord(for: next), inAppOnly: testing)
@@ -443,6 +525,7 @@ enum BadgeMessage: Equatable {
                 remember(nil)
             }
             settings = next
+            shortcut.usesHold = hold && page != .shortcutGuide
             if changedRetention { prune(policyChanged: true) }
             if register && !next.shortcutEnabled { shortcut.disable() }
             if register {
@@ -579,6 +662,15 @@ enum BadgeMessage: Equatable {
         guard let board = outputBoard else { return false }
         board.clearContents()
         return board.setString(payload ?? entry.text, forType: .string)
+    }
+
+    var recentEntries: [Entry] {
+        Entry.recents(last: last, history: history, days: settings.retention)
+    }
+
+    func copyRecent(_ id: UUID) {
+        guard let match = recentEntries.first(where: { $0.id == id }) else { return }
+        copy(match)
     }
 
     func copy(_ entry: Entry) {
@@ -739,15 +831,15 @@ enum BadgeMessage: Equatable {
         case .listening: stop(fromShortcut: fromShortcut)
         case .decoding: break
         case .idle:
-            guard !capturingKey, !tryingShortcut, page != .shortcutGuide else { return }
+            guard !capturingKey, !tryingShortcut, page != .shortcutGuide, page != .setup else { return }
             if testing && (testInput == nil || settings.provider != .local) { return }
             dismissMessage()
             preview(false)
             refreshAccess()
             guard canRecord else {
                 play(.failed)
-                page = .setup
-                notice = ready ? "Allow the microphone to start dictating." : "Choose a model before dictating."
+                beginSetup(requiredSetup ?? .microphone)
+                notice = ""
                 showWindow?()
                 return
             }
@@ -775,7 +867,7 @@ enum BadgeMessage: Equatable {
                         _ = try Secrets.read(settings.provider)
                     }
                     guard session.token == id, !Task.isCancelled else { return }
-                    try await mic.start()
+                    try await mic.start(deviceUID: settings.microphoneUID)
                     guard session.token == id else { return }
                     guard session.transition(id, to: .listening) else { mic.stop(); return }
                     start = Date()
@@ -788,10 +880,17 @@ enum BadgeMessage: Equatable {
                         while session.token == id && phase == .listening {
                             do { try await Task.sleep(for: .milliseconds(40)) } catch { break }
                             guard session.token == id, phase == .listening else { break }
+                            if heldSession == id { shortcut.checkHold() }
                             let (duration, amplitude) = mic.meter
                             // The chip needs fast level samples. The main window only
                             // needs the timer once a second, even when it is hidden.
-                            if Int(duration) != Int(seconds) { seconds = duration }
+                            if Int(duration) != Int(seconds) {
+                                guard mic.routeValid else {
+                                    fail(Problem("Microphone changed. This recording was discarded."), id)
+                                    break
+                                }
+                                seconds = duration
+                            }
                             onMeter?(time, amplitude)
                             let elapsed = Date().timeIntervalSince(start)
                             if elapsed > duration + 4 {
@@ -820,10 +919,15 @@ enum BadgeMessage: Equatable {
     }
 
     private func stop(fromShortcut: Bool = false, automatic: Bool = false) {
+        heldSession = nil
         // An explicit Finish overrides a pending discard prompt.
         clearConfirmation()
         watch?.cancel()
         let id = session.token
+        guard testing || mic.routeValid else {
+            fail(Problem("Microphone changed. This recording was discarded."), id)
+            return
+        }
         guard let buffer = testing ? testInput : mic.stop(), session.transition(id, to: .decoding) else { cancel(); return }
         stopped = Date()
         if !testing { feedback.afterStop(settings.sound) }
@@ -1022,6 +1126,7 @@ enum BadgeMessage: Equatable {
     }
 
     func cancel(silent: Bool = false) {
+        heldSession = nil
         remember(nil)
         let announce = !silent && !idle
         releaseEscape()
@@ -1042,6 +1147,22 @@ enum BadgeMessage: Equatable {
 
 extension Controller {
     // Simulate an existing global combo. This must never register a real key.
+    func testMenuCopy(_ invoke: ([Entry], NSPasteboard) throws -> Void) throws {
+        guard testing, idle, testBoard == nil else { throw Problem("Requires isolated menu.") }
+        let saved = (last, history, notice, settings)
+        let board = NSPasteboard.withUniqueName()
+        testBoard = board
+        defer {
+            board.releaseGlobally()
+            testBoard = nil
+            (last, history, notice, settings) = saved
+        }
+        settings.retention = 7
+        history = (1...6).map { Entry(text: "Take \($0)\n" + String(repeating: "🎵", count: 55), model: "Offline", seconds: 2) }
+        last = history[0]
+        try invoke(Array(history.prefix(4)), board)
+    }
+
     func testCombinationAndModifier() throws {
         guard testing, idle, shortcut.scope == .off else { throw Problem("Use an isolated session.") }
         let previous = settings
@@ -1084,6 +1205,7 @@ extension Controller {
         editing = false
         testAccess(mic: .authorized, insertion: true)
         settings = Settings()
+        setupStep = .microphone
         accessRequested = false
         settings.customShortcut = Shortcut.rightOption
         settings.useCustomShortcut = true
@@ -1105,6 +1227,7 @@ extension Controller {
         case "Setup", "Incomplete", "EnableInsertion":
             testAccess(mic: state == "EnableInsertion" ? .authorized : .notDetermined, insertion: false)
             accessRequested = state == "EnableInsertion"
+            if accessRequested { setupStep = .output }
             scope = .local
             if state != "Incomplete" { page = .setup }
         case "Starting", "Listening", "ConfirmCancel", "Transcribing", "Editing":
@@ -1133,6 +1256,7 @@ extension Controller {
             settings.customShortcut = KeyChord(code: 12, modifiers: 512, label: "⇧ Q")
             testAccess(mic: .authorized, insertion: state == "ComboPassed")
             page = state == "ComboSetup" ? .setup : .shortcutGuide
+            setupStep = .hotkey
             if state == "ComboWaiting" { settings.output = .review; requestedListening = true }
             if state != "ComboSetup" { candidateScope = state == "ComboPassed" ? .global : .local }
             if state == "ComboPassed" {
@@ -1175,6 +1299,15 @@ extension Controller {
             page = .settings
             preferences = PreferencesPage(rawValue: state)!
             if state == "Shortcut" { scope = .local }
+        case "MicChoice", "MicMissing", "SetupModel", "TypeOutput", "Hold", "Practice", "Upgrade":
+            page = .setup
+            if state == "MicChoice" { settings.microphoneUID = "studio" }
+            if state == "MicMissing" { settings.microphoneUID = "missing" }
+            if state == "SetupModel" { setupStep = .model }
+            if state == "TypeOutput" { setupStep = .output; insertionAllowed = false }
+            if state == "Hold" { setupStep = .hotkey; settings.activation = .hold }
+            if state == "Practice" { setupStep = .test; tryingShortcut = true }
+            if state == "Upgrade" { setupStep = .test; settings.setupCompleted = true; settings.setupVersion = "0.11.0" }
         case "Ready": break
         default: preconditionFailure("Missing render fixture")
         }
@@ -1183,10 +1316,14 @@ extension Controller {
     func testAccess(mic: AVAuthorizationStatus, insertion: Bool) {
         precondition(testing && feedback.loaded)
         micAccess = mic
+        inputs = mic == .authorized ? InputDevices(devices: [InputDevice(id: "built-in", name: "MacBook Microphone"),
+                                                             InputDevice(id: "studio", name: "Studio USB")],
+                                                    defaultID: "built-in") : InputDevices()
         insertionAllowed = insertion
     }
 
-    func testRecognition(in folder: URL, checkTake: () async throws -> Void, tap: () throws -> Void) async throws {
+    func testRecognition(in folder: URL, checkTake: () async throws -> Void,
+                         press: (Bool) throws -> Void, tap: () throws -> Void) async throws {
         guard testing else { throw Problem("Use an isolated test session.") }
         let speech = try AVAudioFile(forReading: folder.appendingPathComponent("sample.wav"))
         guard speech.length > 0, speech.length < 320000,
@@ -1421,6 +1558,43 @@ extension Controller {
         update(\.retention, 7)
         try await runTake(moved: false)
         print("PASS · newer copies win during recognition and History Off preserves manual recovery")
+        let oldID = self.last?.id
+        let beforeHold = board.changeCount
+        update(\.activation, Activation.hold)
+        let holding = CaptureBuffer(rate: speech.processingFormat.sampleRate)
+        holding.append(buffer)
+        testInput = holding
+        try press(true)
+        try press(false)
+        try await Task.sleep(for: .milliseconds(225))
+        guard idle, self.last?.id == oldID else { throw Problem("Quick tap started Hold.") }
+        setTryMode(true)
+        try press(true)
+        try await Task.sleep(for: .milliseconds(240))
+        guard idle, testingHold else { throw Problem("Practice hold started audio or missed the press.") }
+        try press(false)
+        guard idle, !testingHold, tapCount == 2, self.last?.id == oldID else { throw Problem("Practice release failed.") }
+        setTryMode(false)
+        try press(true)
+        try await Task.sleep(for: .milliseconds(240))
+        guard phase == .listening && recordingByHold else { throw Problem("Right Option hold didn’t start.") }
+        interruptLocalHold()
+        try press(false)
+        guard idle, self.last?.id == oldID, board.changeCount == beforeHold else {
+            throw Problem("Interrupted hold delivered unexpectedly.")
+        }
+        testInput = holding
+        try press(true)
+        try press(true)
+        try await Task.sleep(for: .milliseconds(240))
+        guard phase == .listening && recordingByHold else { throw Problem("Repeat cancelled a hold.") }
+        try press(false)
+        try press(false)
+        await work?.value
+        guard idle, self.last?.id != oldID, self.last?.text == last.text, self.last == secondary,
+              board.changeCount == beforeHold else { throw Problem("Hold did not produce exactly one transcript.") }
+        update(\.activation, Activation.toggle)
+        print("PASS · Right Option Hold through Whisper, short tap, repeat, mic-off practice, interruption and release")
         if CommandLine.arguments.contains("--test-failed-exit") {
             throw Problem("Intentional test failure with Metal loaded.")
         }

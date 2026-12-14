@@ -7,6 +7,15 @@ enum Destination: String, Codable, CaseIterable {
     case clipboard = "System clipboard"
     case secondary = "Second clipboard"
     case both = "Insert and copy"
+    var title: String {
+        switch self {
+        case .cursor: return "Type in the active text box"
+        case .both: return "Type and copy"
+        case .review: return "Review here"
+        case .clipboard: return "Copy to clipboard"
+        case .secondary: return "Second clipboard"
+        }
+    }
     var inserts: Bool { self == .cursor || self == .both }
     var copies: Bool { self == .clipboard || self == .both }
     var detail: String {

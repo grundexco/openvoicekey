@@ -16,45 +16,50 @@ offline with Whisper or bring your own OpenAI or Google API key.
 ## Get started
 
 The Mac preview requires macOS 14 or later on Apple silicon.
-The download above is 0.4.0. This checkout and its synthetic screenshots are 0.11.0 (build 15), a local rehearsal for 1.0. See [known limitations and recovery](docs/RELEASE.md).
+The download above is 0.4.0. This checkout and its synthetic screenshots are 0.12.0 (build 16), a local rehearsal for 1.0. See [known limitations and recovery](docs/RELEASE.md).
 The ZIP is ad hoc signed and has no Apple notarization. macOS may prevent a
 downloaded build from opening. You can also build it locally with the steps below.
 
-Open **Setup** in the sidebar on first launch. Later, open **Settings → Setup**.
-**⌘,** opens Settings from anywhere in OpenVoiceKey.
-The app checks again when you return from System Settings.
+OpenVoiceKey starts with a five-step setup. Pick **Set up later** to
+explore. When a new version finds a working setup, review the existing
+choices once. Reopen the guide in **Settings → Setup**. Press **⌘,** for
+Settings.
 
-![Setup with sample permission states](docs/setup.png)
+![Microphone permission step](docs/setup.png)
 
-1. To type into other apps, click **Allow Accessibility…** and enable
-   OpenVoiceKey in **Privacy & Security → Accessibility**. If it is missing,
-   drag the icon from the setup card into the list. If the switch is already
-   on but Setup still reports no access, remove the older entry with **−**
-   and add the running copy. **Output options** lets you choose review only.
-2. Choose **Allow microphone** and download a model. Base English runs locally.
-   For other languages, open **Models** and choose a multilingual option.
-3. Choose **Settings → General** to select a preset or record a key. Try
-   **Try Right Option…** if a combination is already active or **Use Right
-   Option** otherwise. If it still says **This window only**, follow the
-   [shortcut setup](#use-right-option-in-other-apps) steps.
-4. In **Setup**, click **Test key**. Tap twice. With direct insertion selected
-   and a global shortcut active, try this in an empty TextEdit field. Return to
-   Setup to see whether the app found a writable cursor. The test does not
-   record or type anything. Select **End test**.
-5. Focus a text field. Tap once to speak and again to finish. For manual
-   review, use the mic in **Dictate** and copy the result.
+1. Allow the microphone. Choose **System default** to follow your Mac or
+   pick a specific input. If that microphone disappears, reconnect it or
+   choose another in **Settings → General**.
+2. Download a free Whisper model. Base English runs locally. Choose a
+   multilingual model for other languages. **Other providers…** opens Models.
+3. To write where you’re working, choose **Type in the active text box**.
+   Allow OpenVoiceKey in **Privacy & Security → Accessibility**. If the app
+   is missing, drag the icon from the setup card into the list. You can
+   also choose **Review here** without granting Accessibility.
+4. Set your **Hotkey** and enable it. **Toggle** starts and stops with two
+   separate taps. **Hold** records until you release the key. If the key
+   only works inside the window, follow the [shortcut guide](#use-right-option-in-other-apps).
+5. Select **Test hotkey** and try an empty TextEdit field. The optional test
+   checks the key and cursor with the microphone off. It never inserts text.
+   Choose **Go to Dictate**, then test a real take in a disposable document.
 
-If macOS still shows a permission as missing after an update, check the
-current build in System Settings, return to **Setup** and click **Check again**.
-An ad hoc build may need permission again. A shortcut that works in this
-window can still require additional access for other applications.
+A working hotkey and permission to type are separate. An ad hoc build can
+need permission again after an update. Check the running copy in System
+Settings. OpenVoiceKey checks again when you return.
 
-Click the icon on the right of the Mac menu bar for dictation,
-copy, setup and sound controls. Choose **Settings → Indicator → Menu bar icon**
-to switch between Waveform, Microphone, Key and Speech. Click the red close button or press **⌘W**
-to hide the window and Dock icon. The global shortcut stays active.
-Choose **Show dictation** from the menu icon to bring the window back,
-or **Quit OpenVoiceKey** to exit.
+### Quick copies
+
+Click the menu bar icon to start a take, **Copy latest**, or click one
+of three recent dictations to copy the full text. **All dictations…**
+opens History. Previews appear when the menu opens. Turn them off in
+**Settings → Privacy** to hide recent text while sharing your screen.
+With History Off only the latest in-memory result is available.
+
+Choose **Settings → Indicator → Menu bar icon** to switch between Waveform,
+Microphone, Key and Speech. The red close button or **⌘W** hides the
+window and Dock icon when the menu item is visible. The global shortcut
+stays active. Choose **Show OpenVoiceKey** to bring the window back or
+**Quit OpenVoiceKey** to exit.
 
 If the icon is missing, check **Settings → Indicator → Restore icon**. On macOS 26,
 check **System Settings → Menu Bar → Allow in the Menu Bar** for OpenVoiceKey.
@@ -62,7 +67,7 @@ If the app has no entry, quit and reopen from Finder. When the menu item
 has no visible slot, OpenVoiceKey keeps its Dock icon available.
 
 Switch apps and windows freely while speaking. Put the cursor where you
-want the transcript and tap the shortcut to stop. Leave the cursor there
+want the transcript, then tap again or release your hotkey to stop. Leave the cursor there
 until the text arrives. OpenVoiceKey checks the destination again before
 inserting. If you switch apps after stopping, select text, or focus a secure
 field, it skips insertion. Use **Copy** on the indicator if needed. The
@@ -74,12 +79,12 @@ counts once. If another app owns Esc, choose **Cancel dictation** from the menu 
 Esc twice inside OpenVoiceKey. The temporary Esc binding ends with the take.
 Cancelling cannot retract audio already sent to a cloud provider.
 
-For Codex, browser editors and chat boxes, try **Insert and copy** with
+For Codex, browser editors and chat boxes, try **Type and copy** with
 **Allow ⌘V in verified text fields** on. OpenVoiceKey copies the transcript
 and sends Paste to the app you focused at Stop if it can still verify the cursor.
 If the destination declines Paste, the transcript stays available for ⌘V.
 
-**Insert at cursor** uses direct Accessibility insertion for native fields.
+**Type in the active text box** uses direct Accessibility insertion for native fields.
 Web editors can report that a direct write succeeded without displaying
 anything. OpenVoiceKey uses Paste first in those fields, temporarily
 replacing and restoring the clipboard. Turn off ⌘V in **Settings → General**
@@ -92,6 +97,13 @@ for direct writes only. A sent Paste or uncertain write is never repeated.
 Choose a preset or use **Record shortcut… → Save and enable**. A bare key
 replaces its normal action system-wide while enabled. macOS reserves some keys.
 If registration fails, OpenVoiceKey tries to restore your previous shortcut.
+
+**Toggle** is the default. In **Hold**, a single modifier waits 180 ms for
+a deliberate press. Wait for the recording indicator before speaking.
+A short tap or a key combination during that wait does not start a take.
+If you release during microphone startup, the take is discarded. Standalone
+Escape and Caps Lock support Toggle only. The microphone button still works
+as a start and stop button in either mode.
 
 ### Use Right Option in other apps
 
@@ -114,13 +126,12 @@ If registration fails, OpenVoiceKey tries to restore your previous shortcut.
 ![Shortcut setup with an example permission request](docs/shortcut-setup.png)
 
 **This window only** means the key works inside OpenVoiceKey. **All apps**
-means the listener connected. Only two taps while a different app is active
-verify the shortcut. The guide works without reading a text field. You can
+means the listener connected. The separate Input Monitoring guide uses two taps in another app even when Hold is selected. The guide works without reading a text field. You can
 also choose a standard combination like Control–Option–Space to skip Input
 Monitoring. Insertion into another app requires Accessibility separately.
 
 The modifier listener uses modifier changes and aggregate event counts to
-ignore typing and clicks during a tap. Release within 1.5 seconds. Left and
+ignore typing and clicks during a tap. In Toggle, release within 1.5 seconds. Left and
 right Option are distinct. Caps Lock and Globe may still trigger system actions.
 
 ### Indicator and output
@@ -144,11 +155,11 @@ fixed during recording and respects Reduce Motion and Reduce Transparency.
 
 | After dictation | Result |
 | --- | --- |
-| Review in OpenVoiceKey | Choose View on the indicator to review the result. |
-| Insert at cursor | Default for new installs. Stop with the shortcut in the field you want to fill. |
-| System clipboard | Replace the Mac clipboard for Command-V. |
+| Review here | Choose View on the indicator to review the result. |
+| Type in the active text box | Default for new installs. Stop with the shortcut in the field you want to fill. |
+| Copy to clipboard | Replace the Mac clipboard for Command-V. |
 | Second clipboard | Keep one in-memory slot in OpenVoiceKey. Use the menu bar to insert, copy or clear it. Command-V is unchanged. |
-| Insert and copy | Keep a copy on the Mac clipboard and paste at the cursor you chose at Stop when allowed. |
+| Type and copy | Keep a copy on the Mac clipboard and paste at the cursor you chose at Stop when allowed. |
 
 If you copy something after Stop while processing is still underway, your newer copy wins. Review the result and use Copy when ready.
 
@@ -219,7 +230,7 @@ spacing and punctuation decision is used. Nearby text stays in memory for
 the check, is never sent to a model and is never saved. Editors without
 range support can still use consecutive takes.
 
-The adjustment applies to Natural with prompt editing off. **Insert and copy**
+The adjustment applies to Natural with prompt editing off. **Type and copy**
 copies the exact insertion including any joining space. History, manual Copy
 and clipboard-only outputs keep standalone text.
 
@@ -285,6 +296,7 @@ The model stays warm for two minutes after use.
   With a cloud provider selected, a finished recording is sent to that provider.
   Its charges and data policies apply. Cancelling after upload starts cannot
   recall data already sent.
+- A chosen microphone ID stays in local settings. Device names and IDs stay out of support summaries.
 - Keys are stored in the Mac Keychain. Settings, prompts, dictionary, models and
   optional plain-text JSON history live under
   `~/Library/Application Support/OpenVoiceKey/`. The files are local and
@@ -292,8 +304,8 @@ The model stays warm for two minutes after use.
 - History defaults to seven days and at most 500 transcripts. In **Settings → Privacy** choose Off, 1, 7 or 30 days. Expiration runs at launch, on wake, when saving, and every
   15 minutes while open. Off clears saved history and keeps the latest result
   and any second clipboard result in memory until replaced, cleared or quit.
-- **Copy**, **Copy summary**, **System clipboard** and **Insert and copy** replace the Mac
-  clipboard. **Insert at cursor** can use a temporary paste in web editors
+- **Copy**, **Copy summary**, **Copy to clipboard** and **Type and copy** replace the Mac
+  clipboard. **Type in the active text box** can use a temporary paste in web editors
   and fields without direct insertion. It keeps a short-lived in-memory backup, skips
   protected or unreadable clipboard items, and restores the previous contents
   unless something else has changed them. macOS may ask to read the clipboard.
@@ -338,8 +350,8 @@ source, verifies its checksum, and links it into the Swift app. Models are separ
 | `bash Scripts/test.sh` | Cleanup, retention, session ordering, cloud request fixtures, simulated key events, sound decoding, cue timing and audio conversion |
 | `bash Scripts/test-delivery.sh` | Opt-in Mac test. Checks direct insertion, targeted ⌘V, offline WebKit and two windows in the same app using a private test pasteboard. Requires existing Accessibility and event posting access. |
 | `bash Scripts/integration.sh` | Downloads Base English into `.build` and transcribes synthetic macOS speech twice |
-| `bash Scripts/smoke.sh` | Runs the built app with isolated test data, renders each page and indicator, and checks the Dock, menu commands and example status item positions, a two-tap Right Option session, permission fixtures, offscreen notch transitions, local OCR on generated text, isolated clipboards, Whisper into an AppKit text view, focus loss, dictionary, menu and deletion |
-| `bash Scripts/smoke.sh --render-states` | Checks 34 synthetic states at two window sizes in light and dark mode under `.build/smoke` |
+| `bash Scripts/smoke.sh` | Runs the built app with isolated test data, renders each page and indicator, and checks the Dock, menu commands and example status item positions, Right Option Toggle and Hold sessions, permission fixtures, offscreen notch transitions, local OCR on generated text, isolated clipboards, Whisper into an AppKit text view, focus loss, dictionary, menu and deletion |
+| `bash Scripts/smoke.sh --render-states` | Checks 43 synthetic states at two window sizes in light and dark mode under `.build/smoke` |
 | `bash Scripts/smoke.sh --check-window` | Closes the main window twice and checks a local menu fixture, shortcut handling and Dock restoration |
 | `bash Scripts/smoke.sh --check-panel` | Checks the camera seam, timer, levels and Stop across nine docked layouts. Measures the reveal and retraction with a simulated Compact take. Reports access status without requesting permission |
 | `bash Scripts/package.sh` | Rebuilds, runs the app test, packages a ZIP with a SHA-256 checksum, verifies the icon and eighteen sounds and launches the extracted copy |

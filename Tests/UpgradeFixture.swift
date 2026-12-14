@@ -33,6 +33,13 @@ import Foundation
         else { throw Problem("Profile fields lost during transition.") }
         #if CANDIDATE
         if action == "upgrade" {
+            guard profile.activation == .toggle, profile.microphoneUID == nil, profile.setupVersion == nil,
+                  !profile.useNearbyText, profile.showMenuPreviews else { throw Problem("Unexpected migration defaults.") }
+            profile.microphoneUID = "synthetic-input"
+            profile.setupVersion = "synthetic-version"
+            profile.activation = .hold
+            profile.useNearbyText = true
+            profile.showMenuPreviews = false
             profile.badge.menuIcon = .microphone
             profile.badge.alignment = .right
             profile.sound.profile = .ceramic
@@ -40,6 +47,9 @@ import Foundation
             _ = try store.keep(rows,days:profile.retention)
         }
         if action == "relaunch" {
+            guard profile.activation == .hold, profile.microphoneUID == "synthetic-input",
+                  profile.setupVersion == "synthetic-version", profile.useNearbyText,
+                  !profile.showMenuPreviews else { throw Problem("New setup or privacy choice lost.") }
             guard profile.badge.menuIcon == .microphone, profile.badge.alignment == .right, profile.sound.profile == .ceramic else { throw Problem("New preferences lost.") }
         }
         #endif

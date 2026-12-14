@@ -60,7 +60,7 @@ struct Recorder: View {
                 Text("Works here immediately. Other apps need Input Monitoring or Accessibility. The usual Caps Lock and Globe actions may still occur.")
                     .foregroundStyle(theme.accent).fixedSize(horizontal: false, vertical: true)
             } else if candidate?.modifiers == 0 {
-                Text("When enabled, this key will toggle dictation instead of typing normally in other apps.")
+                Text("This key replaces its usual action while the hotkey is enabled.")
                     .foregroundStyle(theme.accent).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("Tap and release a modifier to use it by itself. Some system shortcuts and media keys are reserved.")

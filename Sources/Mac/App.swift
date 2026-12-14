@@ -85,7 +85,8 @@ import SwiftUI
             permissionTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
                 Task { @MainActor in
                     guard let self else { return }
-                    if (self.app.page == .setup || self.app.page == .shortcutGuide) && self.window.isVisible { self.app.refreshAccess() }
+                    if self.window.isVisible && (self.app.page == .setup || self.app.page == .shortcutGuide ||
+                         (self.app.page == .settings && self.app.preferences == .shortcut)) { self.app.refreshAccess() }
                     else { self.app.repairShortcutIfNeeded() }
                     if !self.window.isVisible || self.app.preferences == .recording { self.checkStatusItem() }
                 }
@@ -115,7 +116,7 @@ import SwiftUI
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         // A manual close ends the test. A system Quit & Reopen should resume it.
-        if app.page == .shortcutGuide { app.page = .setup }
+        if app.page == .shortcutGuide || app.page == .setup { app.page = .dictate }
         return true
     }
 
@@ -140,6 +141,7 @@ import SwiftUI
 
     @objc private func screensChanged() { activeScreen = nil; sync(); checkStatusItem() }
     @objc private func loseFocus() {
+        if !NSApp.isActive { app.interruptLocalHold() }
         // Notifications for the switch immediately before Stop can arrive
         // late. Check the actual foreground PID before invalidating the field.
         app.frontApplicationChanged(to: NSWorkspace.shared.frontmostApplication?.processIdentifier)
@@ -264,6 +266,9 @@ import SwiftUI
         actions.addItem(withTitle: "Set Up Dictation…", action: #selector(setup), keyEquivalent: "").target = self
         actions.addItem(withTitle: "Set Up Input Monitoring…", action: #selector(showGuide), keyEquivalent: "").target = self
         actions.addItem(withTitle: "Settings…", action: #selector(settings), keyEquivalent: ",").target = self
+        actions.addItem(withTitle: "Indicator & Menu Bar…", action: #selector(indicator), keyEquivalent: "").target = self
+        actions.addItem(withTitle: "Sounds…", action: #selector(sounds), keyEquivalent: "").target = self
+        actions.addItem(withTitle: "Models…", action: #selector(models), keyEquivalent: "").target = self
         actions.addItem(withTitle: "Restore Menu Bar Icon", action: #selector(restoreIcon), keyEquivalent: "").target = self
         actions.addItem(.separator())
         actions.addItem(withTitle: "Close to Menu Bar", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
@@ -302,22 +307,37 @@ import SwiftUI
                 row.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
             }
         }
-        menu.addItem(withTitle: "OpenVoiceKey  ·  \(app.statusText)", action: nil, keyEquivalent: "")
-        if app.scope != .off {
-            let hint = app.scope == .global ? "Tap \(app.chord) to toggle" : "\(app.chord) in this window only"
-            menu.addItem(withTitle: hint, action: nil, keyEquivalent: "")
-        }
-        menu.addItem(.separator())
         if app.page == .shortcutGuide {
             item("Show shortcut setup…", #selector(showGuide))
         } else if app.tryingShortcut {
             item("End shortcut test", #selector(endTest))
         } else if app.idle || app.phase == .listening {
-            let name = app.idle ? (app.canRecord ? "Start dictation" : "Set up dictation…") : "Stop and transcribe"
+            let name = app.idle ? (app.canRecord && app.page != .setup ? "Start dictation" : "Set up dictation…") : "Stop and transcribe"
             item(name, #selector(toggle), app.idle ? "mic.fill" : "stop.fill")
         }
         if !app.idle { item(app.escapeAcrossApps ? "Cancel dictation    Esc twice" : "Cancel dictation", #selector(cancel)) }
-        if app.last != nil { item("Copy latest transcript", #selector(copyLatest), "doc.on.doc") }
+        if menu === commands {
+            menu.addItem(.separator())
+            let show = app.settings.showMenuPreviews
+            let entries = app.recentEntries
+            for (index, entry) in entries.enumerated() {
+                if index > 0 && !show { break }
+                let latest = index == 0
+                let row = menu.addItem(withTitle: latest ? "Copy latest" : entry.menuPreview,
+                                       action: #selector(copyRecent(_:)), keyEquivalent: "")
+                row.target = self
+                row.representedObject = entry.id as NSUUID
+                row.image = NSImage(systemSymbolName: latest ? "doc.on.doc" : "clock", accessibilityDescription: nil)
+                if latest && show {
+                    if #available(macOS 14.4, *) { row.subtitle = entry.menuPreview }
+                    else { row.title += " · " + entry.menuPreview }
+                }
+                if !latest { row.toolTip = "Copy this dictation" }
+            }
+            item("All dictations…", #selector(allDictations), "clock.arrow.circlepath")
+        } else if app.last != nil {
+            item("Copy latest", #selector(copyLatest), "doc.on.doc")
+        }
         if app.secondary != nil {
             menu.addItem(.separator())
             if app.idle { item("Insert second clipboard at cursor", #selector(insertSecondary)) }
@@ -325,15 +345,26 @@ import SwiftUI
             item("Clear second clipboard", #selector(clearSecondary))
         }
         menu.addItem(.separator())
-        item("Show dictation", #selector(home), "macwindow")
+        item("Show OpenVoiceKey", #selector(home), "macwindow")
         item("Settings…", #selector(settings), "gearshape")
-        item("Indicator & Menu Bar…", #selector(indicator), "menubar.rectangle")
-        item("Sounds…", #selector(sounds), app.settings.sound.enabled ? "speaker.wave.2" : "speaker.slash")
-        item("Models…", #selector(models), "square.stack.3d.up")
-        item("Set Up Dictation…", #selector(setup), "checklist")
         menu.addItem(.separator())
         item("Quit OpenVoiceKey", #selector(quit))
     }
+
+    func menuDidClose(_ menu: NSMenu) {
+        guard menu === commands else { return }
+        // Keep just the ID for the pending action. Release preview strings
+        // even if the panel remains closed while History is cleared.
+        for row in menu.items where row.action == #selector(copyRecent(_:)) {
+            row.title = "Copy latest"
+            if #available(macOS 14.4, *) { row.subtitle = nil }
+        }
+    }
+
+    @objc private func copyRecent(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? UUID { app.copyRecent(id) }
+    }
+    @objc private func allDictations() { app.page = .history; present() }
 
     @objc private func showGuide() { app.showShortcutGuide(); present() }
     @objc private func endTest() { app.setTryMode(false) }
@@ -341,9 +372,12 @@ import SwiftUI
     @objc private func settings() { app.preferences = .shortcut; app.page = .settings; present() }
     @objc private func indicator() { app.preferences = .recording; app.page = .settings; present() }
     @objc private func sounds() { app.preferences = .sound; app.page = .settings; present() }
-    @objc private func setup() { app.page = .setup; app.refreshAccess(); present() }
+    @objc private func setup() { app.beginSetup(); present() }
     @objc private func models() { app.page = .models; present() }
-    @objc private func toggle() { app.toggle() }
+    @objc private func toggle() {
+        if app.idle && (app.page == .setup || !app.canRecord) { app.beginSetup(app.requiredSetup ?? .microphone); present() }
+        else { app.toggle() }
+    }
     @objc private func cancel() { app.cancel() }
     @objc private func copyLatest() { if let last = app.last { app.copy(last) } }
     @objc private func insertSecondary() { app.insertSecondary() }
@@ -413,7 +447,25 @@ import SwiftUI
         app.update(\.output, Destination.review)
         guard app.setupReady else { throw Problem("Review incorrectly requires Accessibility.") }
         app.finishSetup()
-        guard app.settings.setupCompleted == true, app.page == .dictate else { throw Problem("Setup did not finish.") }
+        guard app.settings.setupCompleted == true, app.page == .dictate, app.settings.setupVersion == app.setupVersion,
+              app.requiredSetup == nil else { throw Problem("Setup did not finish.") }
+        app.update(\.setupVersion, Optional("previous"))
+        guard app.requiredSetup == .test, app.upgradeReview else { throw Problem("Update skipped settings review.") }
+        app.beginSetup()
+        app.update(\.microphoneUID, Optional("disconnected"))
+        guard !app.canRecord, app.requiredSetup == .microphone else { throw Problem("Missing microphone used a fallback.") }
+        app.update(\.microphoneUID, Optional("studio"))
+        guard app.microphoneReady, !app.diagnosticSummary.contains("Studio USB") else { throw Problem("Microphone selection invalid.") }
+        for step in SetupStep.allCases.dropFirst() {
+            app.setupNext(1)
+            guard app.setupStep == step && app.idle else { throw Problem("Setup step out of order.") }
+        }
+        app.setupNext(-1)
+        guard app.setupStep == .hotkey else { throw Problem("Back skipped the hotkey.") }
+        app.update(\.microphoneUID, nil)
+        app.finishSetup()
+        guard app.requiredSetup == nil else { throw Problem("Completed update kept showing setup.") }
+        print("PASS · five-step setup, version review once, microphone choice, missing device and diagnostic privacy")
         menuNeedsUpdate(menu)
         guard menu.items.contains(where: { $0.title == "Start dictation" }) else { throw Problem("Missing menu action.") }
         guard let iconURL = Bundle.main.url(forResource: "OpenVoiceKey", withExtension: "icns"),
@@ -609,16 +661,17 @@ import SwiftUI
             let routes: [(String, Page, PreferencesPage?)] = [
                 ("Indicator & Menu Bar…", .settings, .recording), ("Sounds…", .settings, .sound),
                 ("Settings…", .settings, .shortcut), ("Models…", .models, nil),
-                ("Set Up Dictation…", .setup, nil), ("Show dictation", .dictate, nil)
+                ("Set Up Dictation…", .setup, nil), ("All dictations…", .history, nil), ("Show OpenVoiceKey", .dictate, nil)
             ]
             for (name, page, section) in routes {
-                guard let item = menu.item(withTitle: name) else { throw Problem("Missing menu item " + name) }
-                menu.performActionForItem(at: menu.index(of: item))
+                let source = menu.item(withTitle: name) != nil ? menu : main
+                guard let item = source.item(withTitle: name) else { throw Problem("Missing menu item " + name) }
+                source.performActionForItem(at: source.index(of: item))
                 guard app.page == page, section == nil || app.preferences == section else {
                     throw Problem("Menu route failed for " + name)
                 }
             }
-            print("PASS · Command-comma menu action, General and six menu routes including Setup and Dictate")
+            print("PASS · Command-comma menu action, General and seven menu routes including Setup and Dictate")
             for iteration in 0..<2 {
                 guard window.isVisible, NSApp.activationPolicy() == .regular,
                       let red = window.standardWindowButton(.closeButton) else { throw Problem("Missing close control.") }
@@ -773,7 +826,7 @@ import SwiftUI
             self.motion.hide(self.badge, animated: true)
             try await Task.sleep(for: .milliseconds(310))
             print("PASS · Right Option → Compact, live level updates, anchored reveal and no focus change")
-        }) {
+        }, press: { pressed in NSApp.sendEvent(try option(61, pressed)) }) {
             NSApp.sendEvent(try option(61, true))
             NSApp.sendEvent(try option(61, true))
             NSApp.sendEvent(try option(61, false))
@@ -783,18 +836,45 @@ import SwiftUI
         app.update(\.shortcutEnabled, false)
         try await capture("Result")
         menuNeedsUpdate(menu)
-        guard menu.items.contains(where: { $0.title == "Copy latest transcript" }),
+        try app.testMenuCopy { entries, board in
+            menuNeedsUpdate(menu)
+            let copies = menu.items.filter { $0.action == #selector(copyRecent(_:)) }
+            guard copies.count == 4, copies[1].title == entries[1].menuPreview else {
+                throw Problem("Recent menu entries are missing or in the wrong order.")
+            }
+            if #available(macOS 14.4, *), copies.first?.subtitle != entries.first?.menuPreview {
+                throw Problem("Latest preview is missing.")
+            }
+            for (row, entry) in zip(copies, entries) {
+                menu.performActionForItem(at: menu.index(of: row))
+                guard board.string(forType: .string) == entry.text else { throw Problem("Recent copy was truncated.") }
+            }
+            menuDidClose(menu)
+            guard copies.allSatisfy({ $0.title == "Copy latest" }) else { throw Problem("Preview retained on close.") }
+            let change = board.changeCount
+            app.copyRecent(UUID())
+            guard board.changeCount == change else { throw Problem("Missing menu entry copied.") }
+            app.update(\.showMenuPreviews, false)
+            menuNeedsUpdate(menu)
+            let hidden = menu.items.filter { $0.action == #selector(copyRecent(_:)) }
+            guard hidden.count == 1, hidden.first?.title == "Copy latest" else { throw Problem("Preview opt-out failed.") }
+            if #available(macOS 14.4, *), hidden.first?.subtitle != nil { throw Problem("Hidden subtitle.") }
+        }
+        print("PASS · latest preview, three recent copies, full Unicode text, hidden previews and stale ID refusal")
+        menuNeedsUpdate(menu)
+        guard menu.items.contains(where: { $0.action == #selector(copyRecent(_:)) }),
               menu.items.contains(where: { $0.title == "Insert second clipboard at cursor" }) else { throw Problem("Missing copy action.") }
         app.update(\.retention, 0)
         menuNeedsUpdate(menu)
         guard app.secondary == nil, app.history.isEmpty, !app.store.fm.fileExists(atPath: app.store.file("history.json").path),
-              !menu.items.contains(where: { $0.title == "Copy latest transcript" }) else { throw Problem("Couldn’t clear test history.") }
+              !menu.items.contains(where: { $0.action == #selector(copyRecent(_:)) }) else { throw Problem("Couldn’t clear test history.") }
         if CommandLine.arguments.contains("--render-states") {
             let states = ["Ready", "Listening", "ConfirmCancel", "Transcribing", "Review", "Fallback", "Test", "Setup",
                           "Models", "Cloud", "History", "Starting", "Incomplete", "Copied", "Download",
                           "Editing", "EditFailed", "Dictionary", "Prompts", "Shortcut", "General", "Typed", "Indicator", "Sounds", "Privacy",
                           "Guide", "GuideOff", "GuideWaiting", "GuideRetry", "GuideTest", "GuideSuccess", "EnableInsertion",
-                          "ComboSetup", "ComboGuide", "ComboPassed", "ComboWaiting"]
+                          "ComboSetup", "ComboGuide", "ComboPassed", "ComboWaiting", "MicChoice", "MicMissing",
+                          "SetupModel", "TypeOutput", "Hold", "Practice", "Upgrade"]
             for dark in [true, false] {
                 window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                 for compact in [false, true] {
