@@ -9,12 +9,39 @@ private let original = "Before  after"
 private let sample = "Café 42"
 private let expected = "Before \(sample) after"
 
-@MainActor private final class TestWindow: NSWindow {
+@MainActor private final class TestWindow: NSWindow, WKNavigationDelegate {
     var testBoard: NSPasteboard!
     var editor: NSTextView!
     var receivedPaste = false
     var web: WKWebView?
     var loaded = false
+    var preparingCaret = false
+    var caretReady = false
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        loaded = true
+    }
+
+    func prepareCaret(in view: WKWebView) {
+        guard loaded, isKeyWindow, NSApp.isActive, !preparingCaret else { return }
+        preparingCaret = true
+        view.evaluateJavaScript("""
+            (() => {
+                const editor = document.getElementById('editor')
+                editor.focus()
+                const selection = window.getSelection()
+                selection.collapse(editor.firstChild, 7)
+                return document.activeElement === editor && selection.isCollapsed
+                    && selection.anchorNode === editor.firstChild && selection.anchorOffset === 7
+                    && editor.textContent === 'Before  after' && !window.inputReceived
+            })()
+            """) { [weak self] ok, error in
+            guard let self, error == nil, ok as? Bool == true, self.isKeyWindow, NSApp.isActive else { exit(10) }
+            self.testBoard.clearContents()
+            guard self.testBoard.setString("web-caret-ready", forType: .string) else { exit(8) }
+            self.caretReady = true
+        }
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.keyCode == UInt16(kVK_ANSI_V), event.modifierFlags.contains(.command) {
@@ -75,6 +102,7 @@ private let expected = "Before \(sample) after"
             config.websiteDataStore = .nonPersistent()
             let web = WKWebView(frame: window.contentView!.bounds, configuration: config)
             window.web = web
+            web.navigationDelegate = window
             window.contentView!.addSubview(web)
             web.loadHTMLString("""
                 <meta charset="utf-8"><div contenteditable="true" role="textbox" aria-multiline="true"
@@ -83,8 +111,6 @@ private let expected = "Before \(sample) after"
                 const field = document.getElementById('editor')
                 window.inputReceived = false
                 field.oninput = () => window.inputReceived = true
-                field.focus()
-                window.getSelection().collapse(field.firstChild,7)
                 </script>
                 """, baseURL: nil)
         } else { window.contentView!.addSubview(text) }
@@ -122,11 +148,9 @@ private let expected = "Before \(sample) after"
                     }
                 }
                 if let web = window.web {
-                    if !web.isLoading && !window.loaded {
-                        window.loaded = true
-                        web.evaluateJavaScript("field.focus(); window.getSelection().collapse(field.firstChild,7)")
-                    }
-                    if window.loaded {
+                    if !window.caretReady {
+                        window.prepareCaret(in: web)
+                    } else {
                         web.evaluateJavaScript("window.inputReceived && field.textContent === 'Before Café 42 after'") { value, _ in
                             if value as? Bool == true && window.receivedPaste { exit(0) }
                         }
@@ -159,6 +183,15 @@ private let expected = "Before \(sample) after"
         second.editor = NSTextView(frame:second.contentView!.bounds)
         second.editor.string = initial
         second.contentView!.addSubview(second.editor)
+        // Both windows are already onscreen before switching the key window.
+        // A real deactivation, even between sender polls, ends this run.
+        second.order(.below, relativeTo: window.windowNumber)
+        let observer = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification,
+                                                               object: app, queue: .main) { _ in
+            fputs("Fixture deactivated during unsafe matrix. No reactivation.\n", stderr)
+            exit(9)
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
         let deadline = Date().addingTimeInterval(45)
         var rounds = 0
         Timer.scheduledTimer(withTimeInterval:0.008,repeats:true) { _ in
@@ -177,7 +210,7 @@ private let expected = "Before \(sample) after"
                     window.makeKeyAndOrderFront(nil)
                     window.makeFirstResponder(text)
                     text.setSelectedRange(NSRange(location:offset,length:0))
-                } else if command == "move" {
+                } else {
                     switch rounds % 5 {
                     case 0: text.setSelectedRange(NSRange(location:offset+1,length:0))
                     case 1: text.setSelectedRange(NSRange(location:offset,length:2))
@@ -191,7 +224,7 @@ private let expected = "Before \(sample) after"
                     default: window.makeFirstResponder(secure)
                     }
                     rounds += 1
-                } else { return }
+                }
                 board.clearContents()
                 guard board.setString("ack-" + command, forType:.string) else { exit(8) }
             }
@@ -215,7 +248,24 @@ private let expected = "Before \(sample) after"
         }
         for _ in 0..<60 where !inFront() { try await Task.sleep(for: .milliseconds(40)) }
         guard inFront() else { throw Problem("Test editor did not activate.") }
-        try await Task.sleep(for: .milliseconds(mode == "web" ? 900 : 160))
+        if mode == "web" {
+            // Wait for this specific DOM and caret, never for a fixed sleep or
+            // a transient !isLoading from the initial blank page. Keep the
+            // original 900 ms preparation limit. There is one insertion attempt.
+            let limit = ContinuousClock.now.advanced(by: .milliseconds(900))
+            while board.string(forType: .string) != "web-caret-ready" {
+                guard receiver.isRunning else { throw Problem("Web fixture exited \(receiver.terminationStatus) before readiness.") }
+                guard inFront() else { throw Problem("Web fixture lost foreground before readiness.") }
+                guard ContinuousClock.now < limit else { throw Problem("Web caret missing at 900 ms.") }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            guard inFront() else { throw Problem("Web fixture lost foreground after readiness.") }
+            board.clearContents()
+            guard board.setString(sample, forType: .string) else { throw Problem("Private board unavailable.") }
+            print("PASS · WebKit confirmed its untouched DOM and collapsed caret")
+        } else {
+            try await Task.sleep(for: .milliseconds(160))
+        }
         if mode == "unsafe" {
             // Losing focus and a receiver reporting an unsafe write used to
             // produce the same error. Record only test state, never app names.
@@ -223,7 +273,12 @@ private let expected = "Before \(sample) after"
                 guard receiver.isRunning else {
                     throw Problem("Fixture exited \(receiver.terminationStatus) during \(stage). Code 6 means unexpected text or Paste.")
                 }
-                guard inFront() else { throw Problem("Fixture lost foreground during \(stage). Stopped without reactivation.") }
+                guard let active = NSWorkspace.shared.frontmostApplication else {
+                    throw Problem("No foreground process reported during \(stage).")
+                }
+                guard active.processIdentifier == pid else {
+                    throw Problem("A different process took focus during \(stage). Stopped without reactivation.")
+                }
             }
             try checkReceiver("unsafe setup")
             let wrongPID = ProcessInfo.processInfo.processIdentifier
@@ -280,9 +335,12 @@ private let expected = "Before \(sample) after"
             board.clearContents()
             guard board.setString(sample, forType: .string) else { throw Problem("Could not reset test board.") }
         }
-        guard inFront(), let pinned = StopDestination.current(allowPaste: true, expectedPID: pid), pinned.pid == pid,
-              var target = await pinned.resolve() else {
-            throw Problem("Test editor did not expose its insertion point.")
+        guard inFront() else { throw Problem("\(mode) fixture lost foreground before Stop.") }
+        guard let pinned = StopDestination.current(allowPaste: true, expectedPID: pid), pinned.pid == pid else {
+            throw Problem("\(mode) failed to pin its own process at Stop.")
+        }
+        guard var target = await pinned.resolve() else {
+            throw Problem("\(mode) insertion point unavailable after Stop. Fixture still foreground: \(inFront()).")
         }
         let verify = target.matches
         target.matches = { inFront() && verify() }
