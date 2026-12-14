@@ -3,9 +3,10 @@ import AVFoundation
 import SwiftUI
 
 enum Page: String, CaseIterable {
-    case dictate = "Dictate", models = "Models", prompts = "Prompts", dictionary = "Dictionary", history = "History", settings = "Settings"
+    case setup = "Setup", dictate = "Dictate", models = "Models", prompts = "Prompts", dictionary = "Dictionary", history = "History", settings = "Settings"
     var icon: String {
         switch self {
+        case .setup: return "checklist"
         case .dictate: return "waveform"
         case .models: return "square.stack.3d.up"
         case .prompts: return "text.bubble"
@@ -24,6 +25,19 @@ enum PreferencesPage: String, CaseIterable {
     let store: Store
     let engine = LocalEngine()
     let shortcut = Shortcut()
+    let spelling = WindowSpelling()
+    private var oneTimeNames: [String] = []
+    @Published private(set) var micAccess: AVAuthorizationStatus = .notDetermined
+    @Published private(set) var insertionAllowed = false
+    @Published private(set) var requestingMic = false
+    @Published private(set) var verifiedShortcut = false
+    @Published private(set) var cursorTest: Bool?
+    @Published private(set) var hasCloudKey = false
+    private var accessRequested = false
+    var canRecord: Bool { micAccess == .authorized && ready }
+    var setupReady: Bool {
+        canRecord && (!settings.output.inserts || (insertionAllowed && scope == .global))
+    }
     private let feedback = Feedback()
     private var stopped: Date?
     @Published private(set) var scope: ShortcutScope = .off
@@ -41,6 +55,7 @@ enum PreferencesPage: String, CaseIterable {
     private var start = Date()
     private var startedWithShortcut = false
     private let testing: Bool
+    private var testInput: CaptureBuffer?
     private var testBoard: NSPasteboard?
     @Published var page = Page.dictate
     @Published private(set) var settings: Settings
@@ -65,7 +80,7 @@ enum PreferencesPage: String, CaseIterable {
     var local: SpeechModel? { catalog.models.first { $0.id == settings.localID } }
     var modelTitle: String { settings.provider == .local ? local?.title ?? "Choose model" : settings.provider.apiModel }
     var chord: String { Shortcut.chord(for: settings)?.label ?? "Choose a shortcut" }
-    var ready: Bool { settings.provider != .local || (local.map(installed) ?? false) }
+    var ready: Bool { settings.provider == .local ? (local.map(installed) ?? false) : hasCloudKey }
     var phase: Phase { session.phase }
     var time: String { String(format: "%d:%02d", Int(seconds) / 60, Int(seconds) % 60) }
 
@@ -91,11 +106,21 @@ enum PreferencesPage: String, CaseIterable {
             guard let self else { return }
             if self.tryingShortcut {
                 self.tapCount += 1
+                if self.tapCount >= 2 { self.verifiedShortcut = true }
                 self.play(self.tapCount.isMultiple(of: 2) ? .up : .down)
+                if !self.testing, self.insertionAllowed, self.settings.output.inserts,
+                   !NSApp.isActive, self.scope == .global {
+                    // Read cursor metadata only in the explicitly requested key test.
+                    // Never insert text, change clipboards or retain a field reference.
+                    self.cursorTest = InsertionTarget.current() != nil
+                }
             } else { self.toggle(fromShortcut: true) }
         }
         if !testing {
+            hasCloudKey = Secrets.hasKey(saved.provider)
             if saved.shortcutEnabled { applyShortcut() }
+            refreshAccess()
+            if saved.setupCompleted != true || !setupReady { page = .setup }
             checkIfDue()
         }
     }
@@ -109,7 +134,63 @@ enum PreferencesPage: String, CaseIterable {
         guard idle else { return }
         tryingShortcut = enabled && scope != .off
         tapCount = 0
+        cursorTest = nil
         onChange?()
+    }
+
+    func refreshAccess() {
+        guard !testing else { return }
+        let audio = AVCaptureDevice.authorizationStatus(for: .audio)
+        let insertion = AXIsProcessTrusted()
+        if micAccess != audio { micAccess = audio }
+        if insertionAllowed != insertion { insertionAllowed = insertion }
+        repairShortcutIfNeeded()
+    }
+
+    func repairShortcutIfNeeded() {
+        guard !testing, !capturingKey, settings.shortcutEnabled, holdingModifier, !shortcut.inGesture else { return }
+        if scope == .global && (!shortcut.connected || !Shortcut.allowed) ||
+            scope == .local && Shortcut.allowed || scope == .off {
+            refreshShortcut()
+        }
+    }
+
+    private func privacyPane(_ name: String) {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_" + name) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func requestMicrophone() {
+        guard !testing, idle, !requestingMic else { return }
+        refreshAccess()
+        if micAccess == .notDetermined {
+            requestingMic = true
+            Task {
+                _ = await AVCaptureDevice.requestAccess(for: .audio)
+                requestingMic = false
+                refreshAccess()
+                showWindow?()
+            }
+        } else if micAccess == .denied {
+            privacyPane("Microphone")
+        }
+    }
+
+    func requestInsertion() {
+        guard !testing, idle else { return }
+        if !accessRequested && !AXIsProcessTrusted() {
+            accessRequested = true
+            _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+        } else if !AXIsProcessTrusted() { privacyPane("Accessibility") }
+        refreshAccess()
+    }
+
+    func finishSetup() {
+        guard idle else { return }
+        setTryMode(false)
+        if setupReady { update(\.setupCompleted, true) }
+        page = .dictate
     }
 
     func allowModifier() {
@@ -147,7 +228,7 @@ enum PreferencesPage: String, CaseIterable {
     private func save(_ next: Settings) {
         let changed = settings.shortcutEnabled != next.shortcutEnabled || Shortcut.chord(for: settings) != Shortcut.chord(for: next)
         let register = changed && !capturingKey
-        if changed { setTryMode(false) }
+        if changed { setTryMode(false); verifiedShortcut = false }
         if register && next.shortcutEnabled {
             do { try shortcut.register(Shortcut.chord(for: next), inAppOnly: testing) }
             catch {
@@ -160,6 +241,8 @@ enum PreferencesPage: String, CaseIterable {
             try store.save(next, "settings.json")
             let changedRetention = settings.retention != next.retention
             let checkNow = !settings.autoCheck && next.autoCheck
+            if next.provider != settings.provider || next.localID != settings.localID { spelling.clear() }
+            if !testing && next.provider != settings.provider { hasCloudKey = Secrets.hasKey(next.provider) }
             settings = next
             if changedRetention { prune() }
             if register && !next.shortcutEnabled { shortcut.disable() }
@@ -200,6 +283,14 @@ enum PreferencesPage: String, CaseIterable {
         applyShortcut()
     }
 
+    func enableShortcut() {
+        guard idle else { return }
+        if settings.shortcutEnabled {
+            error = ""
+            applyShortcut()
+        } else { update(\.shortcutEnabled, true) }
+    }
+
     func useRightOption() {
         guard idle else { return }
         var next = settings
@@ -235,12 +326,15 @@ enum PreferencesPage: String, CaseIterable {
 
     private func applyShortcut() {
         shortcut.disable()
-        defer { scope = shortcut.scope }
+        defer {
+            if scope != shortcut.scope { verifiedShortcut = false }
+            scope = shortcut.scope
+        }
         guard settings.shortcutEnabled else { return }
         do { try shortcut.register(Shortcut.chord(for: settings), inAppOnly: testing) }
         catch {
-            settings.shortcutEnabled = false
-            try? store.save(settings, "settings.json")
+            // Keep the preference if another app owns the shortcut at launch.
+            setTryMode(false)
             self.error = error.localizedDescription
         }
     }
@@ -306,6 +400,7 @@ enum PreferencesPage: String, CaseIterable {
         do {
             if let value { try Secrets.save(value, for: provider) }
             else { try Secrets.remove(provider) }
+            hasCloudKey = value != nil
             notice = value == nil ? "Key removed." : "Saved in your Mac’s Keychain."
         } catch { self.error = error.localizedDescription }
     }
@@ -367,26 +462,39 @@ enum PreferencesPage: String, CaseIterable {
         case .listening: stop()
         case .decoding: break
         case .idle:
-            guard !testing, !capturingKey, !tryingShortcut else { return }
+            guard !capturingKey, !tryingShortcut else { return }
+            if testing && (testInput == nil || settings.provider != .local) { return }
             preview(false)
-            guard ready else { play(.failed); page = .models; showWindow?(); return }
+            refreshAccess()
+            guard canRecord else {
+                play(.failed)
+                page = .setup
+                notice = ready ? "Allow the microphone to start dictating." : "Choose a model before dictating."
+                showWindow?()
+                return
+            }
+            if settings.setupCompleted != true && setupReady { update(\.setupCompleted, true) }
             guard let id = session.begin() else { return }
+            oneTimeNames = settings.provider == .local ? spelling.consume() : []
             stopped = nil
             play(.down)
             startedWithShortcut = fromShortcut
-            target = fromShortcut && settings.output.inserts ? InsertionTarget.current() : nil
+            target = nil
             notice = ""
             error = ""
             seconds = 0
             level = 0
             onChange?()
+            if testing {
+                _ = session.transition(id, to: .listening)
+                onChange?()
+                return
+            }
+            if fromShortcut && settings.output.inserts { target = InsertionTarget.current() }
             work = Task {
                 do {
                     if settings.provider != .local {
                         _ = try Secrets.read(settings.provider)
-                    }
-                    if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
-                        _ = await AVCaptureDevice.requestAccess(for: .audio)
                     }
                     guard session.token == id, !Task.isCancelled else { return }
                     try mic.start()
@@ -420,7 +528,7 @@ enum PreferencesPage: String, CaseIterable {
     private func stop() {
         watch?.cancel()
         let id = session.token
-        guard let buffer = mic.stop(), session.transition(id, to: .decoding) else { cancel(); return }
+        guard let buffer = testing ? testInput : mic.stop(), session.transition(id, to: .decoding) else { cancel(); return }
         stopped = Date()
         if !testing { feedback.afterStop(settings.sound) }
         onChange?()
@@ -432,21 +540,15 @@ enum PreferencesPage: String, CaseIterable {
         }
     }
 
-    func simulate(_ samples: [Float]) async throws {
-        guard testing, settings.provider == .local, let id = session.begin(),
-              session.transition(id, to: .listening), session.transition(id, to: .decoding) else {
-            throw Problem("Synthetic input requires an isolated local test session.")
-        }
-        try await transcribe(samples, id)
-    }
-
     private func transcribe(_ samples: [Float], _ id: UUID) async throws {
         try Task.checkCancellation()
         guard session.token == id else { return }
         let raw: String
         if settings.provider == .local {
             guard let model = local else { throw Problem("Choose an installed model.") }
-            raw = try await engine.recognize(samples, model: model, path: store.models.appendingPathComponent(model.filename), hint: settings.prompt.hint)
+            let hint = Spelling.hint(oneTimeNames, settings: settings)
+            oneTimeNames = []
+            raw = try await engine.recognize(samples, model: model, path: store.models.appendingPathComponent(model.filename), hint: hint)
         } else {
             let provider = settings.provider
             raw = try await Cloud.transcribe(provider, key: Secrets.read(provider), samples: samples, prompt: settings.prompt)
@@ -522,6 +624,7 @@ enum PreferencesPage: String, CaseIterable {
     func cancel(silent: Bool = false) {
         let announce = !silent && !idle
         feedback.silence()
+        oneTimeNames = []
         session.cancel()
         editing = false
         work?.cancel()
@@ -529,13 +632,19 @@ enum PreferencesPage: String, CaseIterable {
         mic.stop()
         target = nil
         if announce { play(.cancel) }
-        notice = "Dictation cancelled."
+        notice = silent ? "" : "Dictation cancelled."
         onChange?()
     }
 }
 
 extension Controller {
-    func testRecognition(in folder: URL) async throws {
+    func testAccess(mic: AVAuthorizationStatus, insertion: Bool) {
+        precondition(testing)
+        micAccess = mic
+        insertionAllowed = insertion
+    }
+
+    func testRecognition(in folder: URL, tap: () throws -> Void) async throws {
         guard testing else { throw Problem("Use an isolated test session.") }
         let speech = try AVAudioFile(forReading: folder.appendingPathComponent("sample.wav"))
         guard speech.length > 0, speech.length < 320000,
@@ -551,7 +660,13 @@ extension Controller {
         defer { board.releaseGlobally(); testBoard = nil }
         _ = board.setString("Keep this", forType: .string)
         update(\.output, Destination.secondary)
-        try await simulate(stream.finish())
+        testInput = stream
+        defer { testInput = nil }
+        try tap()
+        guard phase == .listening else { throw Problem("First Right Option tap did not start the fixture.") }
+        try tap()
+        guard phase == .decoding else { throw Problem("Second Right Option tap did not stop the fixture.") }
+        await work?.value
         guard idle, let last, last.text.contains("Azure Bird"), history == [last], secondary == last,
               try store.load([Entry].self, "history.json") == history else { throw Problem("Transcript mismatch.") }
         guard board.string(forType: .string) == "Keep this" else { throw Problem("Second clipboard replaced first.") }

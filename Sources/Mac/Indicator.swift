@@ -59,6 +59,8 @@ struct RecordingBadge: View {
                             visual(time: time, level: level)
                         }
                     }
+                } else if app.idle {
+                    Image(systemName: "waveform").foregroundStyle(.secondary)
                 } else {
                     ProgressView().controlSize(.small).colorScheme(.dark)
                     Text(app.statusText).font(.system(size: 12, weight: .semibold)).lineLimit(1)
@@ -70,7 +72,7 @@ struct RecordingBadge: View {
                 })
             if app.previewing {
                 Button("Done") { app.preview(false) }.font(.callout.bold()).buttonStyle(.plain).foregroundStyle(.cyan)
-            } else {
+            } else if !app.idle {
                 if app.phase == .listening {
                     Button { app.toggle() } label: {
                         Image(systemName: "stop.circle.fill").font(.system(size: 23)).foregroundStyle(.red)
@@ -96,5 +98,81 @@ struct RecordingBadge: View {
                     .frame(width: 3, height: height)
             }
         }.frame(width: 60, height: 25).accessibilityHidden(true)
+    }
+}
+
+// The panel stays put. Move only its contents inside a clipped surface, so
+// the menu bar remains clear and a fast Starting → Listening cannot snap it.
+@MainActor final class BadgeMotion {
+    private var surface: NSView?
+    private var retirement: Task<Void, Never>?
+    private let motionKey = "reveal"
+    private(set) var shown = false
+
+    func host(_ badge: RecordingBadge) -> NSView {
+        let crop = NSView(frame: NSRect(x: 0, y: 0, width: 250, height: 44))
+        crop.wantsLayer = true
+        crop.layer?.masksToBounds = true
+        let view = NSHostingView(rootView: badge)
+        view.sizingOptions = []
+        view.frame = crop.bounds
+        view.autoresizingMask = [.width, .height]
+        view.wantsLayer = true
+        crop.addSubview(view)
+        surface = view
+        return crop
+    }
+
+    private func slide(_ panel: NSPanel, entering: Bool, reversing: Bool) {
+        guard let layer = surface?.layer else { return }
+        let distance = panel.frame.height
+        let shift = CABasicAnimation(keyPath: "transform.translation.y")
+        let previous = reversing ? layer.presentation()?.transform.m42 : nil
+        shift.fromValue = previous ?? (entering ? distance : 0)
+        shift.toValue = entering ? 0 : distance
+        shift.duration = entering ? 0.31 : 0.19
+        shift.timingFunction = entering ? CAMediaTimingFunction(controlPoints: 0.16, 0.9, 0.28, 1) :
+            CAMediaTimingFunction(controlPoints: 0.45, 0, 0.82, 0.42)
+        shift.fillMode = .forwards
+        shift.isRemovedOnCompletion = entering
+        layer.add(shift, forKey: motionKey)
+    }
+
+    var animating: Bool { surface?.layer?.animation(forKey: motionKey) != nil }
+
+    func show(_ panel: NSPanel, at frame: CGRect, animated: Bool, present: Bool = true) {
+        let returning = retirement != nil
+        retirement?.cancel()
+        retirement = nil
+        if panel.frame != frame { panel.setFrame(frame, display: true) }
+        panel.ignoresMouseEvents = false
+        guard !shown || (present && !panel.isVisible) else { return }
+        shown = true
+        panel.contentView?.layoutSubtreeIfNeeded()
+        if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            slide(panel, entering: true, reversing: returning)
+        } else { surface?.layer?.removeAnimation(forKey: motionKey) }
+        if present && !panel.isVisible { panel.orderFrontRegardless() }
+        // Commit before microphone or Accessibility setup can occupy the main run loop.
+        CATransaction.flush()
+    }
+
+    func hide(_ panel: NSPanel, animated: Bool) {
+        guard shown else { return }
+        shown = false
+        panel.ignoresMouseEvents = true
+        guard animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            panel.orderOut(nil)
+            surface?.layer?.removeAnimation(forKey: motionKey)
+            return
+        }
+        slide(panel, entering: false, reversing: true)
+        retirement = Task { [weak self, weak panel] in
+            do { try await Task.sleep(for: .milliseconds(195)) } catch { return }
+            guard let self, !self.shown else { return }
+            panel?.orderOut(nil)
+            self.surface?.layer?.removeAnimation(forKey: self.motionKey)
+            self.retirement = nil
+        }
     }
 }

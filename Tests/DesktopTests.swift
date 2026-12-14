@@ -59,6 +59,30 @@ import Foundation
         precondition(taps.receive(code: 61, flags: .option, count: 6, time: 4) == nil)
         precondition(taps.receive(code: 61, flags: [], count: 6, time: 6) == nil)
         precondition(Shortcut.rightOption.code == 61 && Shortcut.rightOption.modifierOnly)
+        // Repeated flags, two sides at once and fast consecutive releases.
+        for index in 0..<100 {
+            let t = 10 + Double(index) * 0.12
+            for delta in [0.0, 0.01] {
+                precondition(taps.receive(code: 61, flags: .option, count: 8, time: t + delta) == nil)
+            }
+            precondition(taps.receive(code: 61, flags: [], count: 8, time: t + 0.05) == Shortcut.rightOption)
+            precondition(taps.receive(code: 61, flags: [], count: 8, time: t + 0.06) == nil)
+        }
+        for code: UInt16 in [61,58,58] {
+            precondition(taps.receive(code: code, flags: .option, count: 9, time: 24) == nil)
+        }
+        precondition(taps.receive(code: 61, flags: [], count: 9, time: 24.3) == nil)
+        precondition(taps.receive(code: 61, flags: .option, count: 9, time: 25) == nil)
+        precondition(taps.receive(code: 61, flags: .option, count: 10, time: 25.1) == nil)
+        precondition(taps.receive(code: 61, flags: [], count: 10, time: 25.2) == nil)
+        // Construct in-memory CGEvents only. No events are posted to macOS.
+        let press = CGEvent(keyboardEventSource: nil, virtualKey: 61, keyDown: true)!
+        press.type = .flagsChanged
+        press.flags = .maskAlternate
+        let release = press.copy()!
+        release.flags = []
+        precondition(taps.receive(press) == nil && taps.receive(release) == Shortcut.rightOption)
+        print("PASS · Right Option repeats, mixed modifiers and unposted global event fixtures")
         let shortcut = Shortcut()
         var toggles = 0
         shortcut.action = { toggles += 1 }

@@ -1,4 +1,5 @@
 import Security
+import LocalAuthentication
 import Foundation
 
 enum Secrets {
@@ -7,6 +8,17 @@ enum Secrets {
          kSecAttrService as String: "io.github.grundexco.openvoicekey.transcription",
          kSecAttrAccount as String: provider.rawValue,
          kSecAttrSynchronizable as String: false]
+    }
+    // Check for a saved item without requesting the secret or opening a dialog.
+    static func hasKey(_ provider: Provider) -> Bool {
+        guard provider != .local else { return false }
+        var options = query(provider)
+        options[kSecReturnAttributes as String] = true
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        options[kSecUseAuthenticationContext as String] = context
+        var attributes: CFTypeRef?
+        return SecItemCopyMatching(options as CFDictionary, &attributes) == errSecSuccess
     }
     static func save(_ key: String, for provider: Provider) throws {
         let clean = key.trimmingCharacters(in: .whitespacesAndNewlines)

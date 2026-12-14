@@ -86,6 +86,7 @@ struct Settings: Codable {
     var cleanup = Cleanup.light
     var lexicon = ""
     var retention = 7
+    var setupCompleted: Bool?
     var shortcutEnabled = false
     var shortcut = 0
     var autoInsert = false

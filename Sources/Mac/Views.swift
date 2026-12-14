@@ -1,6 +1,6 @@
 import SwiftUI
 import AppKit
-import ApplicationServices
+import AVFoundation
 
 private let stroke = Color.primary.opacity(0.10)
 private let cardColor = Color(nsColor: .controlBackgroundColor).opacity(0.64)
@@ -21,9 +21,8 @@ struct MainView: View {
     @State private var sample = "Um, ask maya to review the git hub issue."
     @State private var key = ""
     @State private var recordingKey = false
-    @State private var hasAccess = AXIsProcessTrusted()
+    private var hasAccess: Bool { app.insertionAllowed }
     private var accent: Color { scheme == .dark ? Color(red: 0.39, green: 0.87, blue: 0.74) : Color(red: 0.02, green: 0.42, blue: 0.35) }
-    private var preferencesOpen: Bool { app.page != .dictate && app.page != .history }
     private var surface: Color { Color(nsColor: .textBackgroundColor).opacity(scheme == .dark ? 0.46 : 0.92) }
     private var primaryButton: Color { Color(red: 0.025, green: 0.43, blue: 0.36) }
     private var providerText: String {
@@ -31,53 +30,59 @@ struct MainView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        HStack(spacing: 0) {
             navigation
             Divider()
-            if !app.error.isEmpty {
-                HStack {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                    Text(app.error).fixedSize(horizontal: false, vertical: true)
-                    Spacer()
-                    Button { app.error = "" } label: { Image(systemName: "xmark") }.buttonStyle(.plain).help("Dismiss")
-                }.padding(12).background(Color.orange.opacity(0.10))
-            }
-            if app.page == .dictate { workspace }
-            else if app.page == .history {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        HStack {
-                            Text("History").font(.title2.weight(.semibold))
-                            Spacer()
-                            if !app.history.isEmpty {
-                                Button("Clear history…", role: .destructive) { deletingAll = true }.disabled(!app.idle)
-                            }
-                        }
-                        history
-                    }.padding(24)
+            VStack(spacing: 0) {
+                header
+                if !app.error.isEmpty {
+                    HStack {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Text(app.error).fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Button { app.error = "" } label: { Image(systemName: "xmark") }.buttonStyle(.plain).help("Dismiss")
+                    }.padding(12).background(Color.orange.opacity(0.10))
                 }
-            } else { preferences }
-            if !app.notice.isEmpty {
-                Divider()
-                HStack {
-                    Text(app.notice).font(.callout).foregroundStyle(.secondary).lineLimit(2)
-                    Spacer()
-                    Button { app.notice = "" } label: { Image(systemName: "xmark") }.buttonStyle(.plain).help("Dismiss")
-                }.padding(.horizontal, 22).padding(.vertical, 9)
+                if app.page == .dictate {
+                    workspace
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            switch app.page {
+                            case .history: history
+                            case .setup: setup
+                            case .models: models
+                            case .prompts: prompts
+                            case .dictionary: dictionary
+                            case .settings: settings
+                            case .dictate: EmptyView()
+                            }
+                        }.disabled(!app.idle && app.page != .history)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 28).padding(.top, 4).padding(.bottom, 22)
+                    }.id(app.page.rawValue + app.preferences.rawValue)
+                }
+                if !app.notice.isEmpty {
+                    Divider()
+                    HStack {
+                        Text(app.notice).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                        Spacer()
+                        Button { app.notice = "" } label: { Image(systemName: "xmark") }.buttonStyle(.plain).help("Dismiss")
+                    }.padding(.horizontal, 24).padding(.vertical, 9)
+                }
             }
-        }.frame(minWidth: 684, minHeight: 516)
+        }.frame(minWidth: 804, minHeight: 592)
         .background(Color(nsColor: .windowBackgroundColor))
         .onChange(of: app.page) { _, next in
             key = ""
             if next != .settings { app.preview(false) }
-            if next != .dictate { app.notice = "" }
+            if next != .dictate && next != .setup { app.notice = "" }
+            if next == .setup { app.refreshAccess() }
+            if next != .dictionary { app.spelling.leaveDictionary() }
         }
         .onChange(of: app.preferences) { _, next in if next != .recording { app.preview(false) } }
         .sheet(isPresented: $recordingKey) { Recorder(app: app) }
         .onChange(of: app.settings.provider) { _, _ in key = ""; app.notice = "" }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            hasAccess = AXIsProcessTrusted()
-        }
         .alert("Delete all saved transcripts?", isPresented: $deletingAll) {
             Button("Delete all", role: .destructive) { app.clear() }
             Button("Cancel", role: .cancel) {}
@@ -89,43 +94,180 @@ struct MainView: View {
     }
 
     private var navigation: some View {
-        HStack(spacing: 22) {
-            forPage(.dictate)
-            forPage(.history)
+        VStack(alignment: .leading, spacing: 4) {
+            category("Dictate", "waveform", .dictate)
+            category("History", "clock.arrow.circlepath", .history)
+            category("Dictionary", "character.book.closed", .dictionary)
+            section("Transcription")
+            category("Models", "square.stack.3d.up", .models)
+            category("Prompts", "text.bubble", .prompts)
+            section("Preferences")
+            category("Shortcut & output", "keyboard", .settings)
+            category("Indicator", "rectangle.inset.filled", .settings, .recording)
+            category("Sounds", "speaker.wave.2", .settings, .sound)
+            category("Privacy", "lock", .settings, .privacy)
+            Spacer(minLength: 12)
+            Divider().padding(.bottom, 6)
+            category("Setup", app.setupReady ? "checkmark.circle" : "checklist", .setup)
+            Text("Version " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"))
+                .font(.caption).foregroundStyle(.tertiary).padding(.leading, 10).padding(.top, 3)
+        }.padding(.horizontal, 12).padding(.vertical, 18).frame(width: 188)
+            .background(Color.primary.opacity(0.032))
+    }
+
+    private func section(_ title: String) -> some View {
+        Text(title).font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.secondary).padding(.leading, 10).padding(.top, 16).padding(.bottom, 3)
+    }
+
+    private var title: String {
+        if app.page == .setup { return "Set up dictation" }
+        if app.page == .settings { return app.preferences == .shortcut ? "Shortcut & output" : app.preferences.rawValue }
+        return app.page.rawValue
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Text(title).font(.system(size: 24, weight: .semibold))
             Spacer()
             if !app.idle && app.page != .dictate {
                 Button(app.phase == .listening ? "Stop dictation" : "Cancel") {
                     app.phase == .listening ? app.toggle() : app.cancel()
                 }.buttonStyle(.borderedProminent).tint(.red)
-            } else if app.tryingShortcut && app.page != .dictate && !(app.page == .settings && app.preferences == .shortcut) {
+            } else if app.tryingShortcut && app.page != .dictate && app.page != .setup &&
+                        !(app.page == .settings && app.preferences == .shortcut) {
                 Button("End shortcut test") { app.setTryMode(false) }
-            } else {
-                Button {
-                    app.page = .models
-                } label: {
+            } else if app.page == .dictate {
+                Button { app.page = .models } label: {
                     Label(providerText, systemImage: app.settings.provider == .local ? "laptopcomputer" : "cloud")
-                        .foregroundStyle(app.settings.provider == .local ? Color.secondary : Color.orange)
-                }.buttonStyle(.plain).help("Choose a transcription model")
-                Divider().frame(height: 18)
+                        .font(.callout.weight(.medium)).foregroundStyle(app.settings.provider == .local ? accent : .orange)
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background((app.settings.provider == .local ? accent : .orange).opacity(0.09), in: Capsule())
+                }.buttonStyle(.plain).help("Choose a model")
+            } else if app.page == .setup {
+                Button { app.refreshAccess(); app.refreshShortcut() } label: {
+                    Label("Check again", systemImage: "arrow.clockwise")
+                }.buttonStyle(.plain).foregroundStyle(.secondary).disabled(!app.idle)
+            } else if app.page == .history && !app.history.isEmpty {
+                Button("Clear history…", role: .destructive) { deletingAll = true }.disabled(!app.idle)
+            } else if app.page == .models && app.settings.provider == .local {
+                Button(app.busyID == "catalog" ? "Checking…" : "Check for updates") { app.refresh() }
+                    .disabled(app.busyID != nil || !app.idle)
             }
-            Button {
-                app.page = preferencesOpen ? .dictate : .settings
-            } label: {
-                Label(preferencesOpen ? "Done" : "Settings", systemImage: preferencesOpen ? "checkmark" : "slider.horizontal.3")
-                    .fontWeight(.medium).foregroundStyle(preferencesOpen ? accent : .primary)
-            }.buttonStyle(.plain)
-        }.frame(height: 52).padding(.horizontal, 24)
+        }.padding(.horizontal, 28).frame(height: 76)
     }
 
-    private func forPage(_ page: Page) -> some View {
-        Button { app.page = page } label: {
-            Label(page.rawValue, systemImage: page.icon).fontWeight(.semibold)
-                .foregroundStyle(app.page == page ? Color.primary : .secondary)
-                .frame(height: 52).contentShape(Rectangle())
-                .overlay(alignment: .bottom) {
-                    if app.page == page { Capsule().fill(accent).frame(height: 2.5) }
+    private func row<Actions: View>(_ icon: String, _ name: String, _ detail: String,
+                                    done: Bool, @ViewBuilder actions: () -> Actions) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: done ? "checkmark.circle.fill" : icon).font(.system(size: 17, weight: .medium))
+                .foregroundStyle(done ? accent : .secondary)
+                .frame(width: 34, height: 34)
+                .background((done ? accent : Color.primary).opacity(done ? 0.11 : 0.055), in: Circle())
+            VStack(alignment: .leading, spacing: 4) {
+                Text(name).font(.system(size: 14, weight: .semibold))
+                Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 1)
+            actions().fixedSize()
+        }.frame(minHeight: 48)
+    }
+
+    private var microphoneHelp: String {
+        switch app.micAccess {
+        case .authorized: return "Allowed. Recording starts only when you ask."
+        case .denied: return "Enable OpenVoiceKey in Privacy & Security → Microphone."
+        case .restricted: return "Microphone access is restricted on this Mac."
+        default: return "Let the app hear you when you start a dictation."
+        }
+    }
+
+    private var insertionHelp: String {
+        if !hasAccess { return "Allow Accessibility to write into supported text fields. You can also review and copy here." }
+        if !app.settings.output.inserts { return "Accessibility allowed. Current output · " + app.settings.output.rawValue }
+        if app.scope != .global { return "Accessibility allowed. Enable the shortcut in other apps to insert text." }
+        if app.tryingShortcut {
+            if let found = app.cursorTest {
+                return found ? "Writable cursor found. No text was inserted." : "Couldn’t verify that field. Try a blank TextEdit document."
+            }
+            return "Tap the shortcut in an empty text field in another app to check its cursor. No text will be inserted."
+        }
+        return "Accessibility allowed. Use Test key to check a text field in another app."
+    }
+
+    private var shortcutHelp: String {
+        if app.tryingShortcut {
+            return app.tapCount == 0 ? "Tap twice. The microphone stays off." :
+                "\(app.tapCount) detected · " + (app.tapCount == 1 ? "Tap once more." : "Both taps registered. End the test to dictate.")
+        }
+        if app.scope == .local { return "This window only. Allow Input Monitoring to use the key in other apps." }
+        if app.scope == .off { return "Enable the toggle, then test it with the mic off." }
+        return app.verifiedShortcut ? "Both taps registered. Global shortcut enabled." : "All apps. Test two taps with the microphone off."
+    }
+
+    @ViewBuilder private var setup: some View {
+        Text("Voice and transcription").font(.headline).foregroundStyle(.secondary)
+        VStack(spacing: 12) {
+            row("mic", "Microphone", microphoneHelp, done: app.micAccess == .authorized) {
+                if app.micAccess != .authorized && app.micAccess != .restricted {
+                    Button(app.requestingMic ? "Waiting…" : (app.micAccess == .denied ? "Open Settings" : "Allow microphone")) {
+                        app.requestMicrophone()
+                    }.buttonStyle(.borderedProminent).tint(primaryButton).disabled(app.requestingMic)
                 }
-        }.buttonStyle(.plain)
+            }
+            Divider()
+            row("waveform", app.ready ? providerText : "Speech model",
+                app.settings.provider != .local ? (app.hasCloudKey ? "Your audio goes to " + app.settings.provider.rawValue + " for transcription." : "Save your provider’s API key in Models.") :
+                (app.ready ? "On this Mac. Audio stays on your device." : "Download a free model or connect your own API key."),
+                done: app.ready) {
+                if !app.ready, app.settings.provider == .local, let model = app.local {
+                    Button(app.busyID == model.id ? "Downloading \(Int(app.progress * 100))%" : "Get \(model.title) · \(model.size)") {
+                        app.download(model)
+                    }.disabled(app.busyID != nil)
+                } else {
+                    Button("Models") { app.page = .models }
+                }
+            }
+        }.card()
+        Text("Dictate in other apps").font(.headline).foregroundStyle(.secondary)
+        VStack(spacing: 12) {
+            row("keyboard", app.chord, shortcutHelp, done: app.scope == .global && app.verifiedShortcut) {
+                if app.scope == .off {
+                    Button("Enable") { app.enableShortcut() }
+                    Button("Change") { app.preferences = .shortcut; app.page = .settings }
+                } else {
+                    if app.scope == .local && !app.tryingShortcut {
+                        Button("Allow in other apps…") { app.allowModifier() }
+                    }
+                    Button(app.tryingShortcut ? "End test" : "Test key") { app.setTryMode(!app.tryingShortcut) }
+                }
+            }
+            Divider()
+            row("text.cursor", "Insert at cursor", insertionHelp,
+                done: hasAccess && app.settings.output.inserts && app.scope == .global && app.cursorTest != false) {
+                if !hasAccess {
+                    Button("Allow Accessibility…") { app.requestInsertion() }
+                } else if !app.settings.output.inserts {
+                    Button("Use cursor") { app.update(\.output, Destination.cursor) }
+                }
+                if app.settings.output.inserts && (!hasAccess || app.scope != .global) {
+                    Button("Review here") { app.update(\.output, Destination.review) }
+                }
+            }
+        }.card()
+        HStack(spacing: 10) {
+            Image(systemName: "rectangle.on.rectangle").foregroundStyle(.secondary)
+            Text("Optional · Pick one window for spelling hints.").font(.callout).foregroundStyle(.secondary)
+            Button("Dictionary") { app.page = .dictionary }.buttonStyle(.plain).foregroundStyle(accent)
+        }
+        Divider()
+        HStack {
+            Text(app.setupReady ? (app.settings.output.inserts ? "Ready to insert at the cursor." : "Ready · " + app.settings.output.rawValue) :
+                 "You can finish setup here at any time.").foregroundStyle(.secondary)
+            Spacer()
+            Button(app.setupReady ? "Go to Dictate" : "Explore app") { app.finishSetup() }
+                .buttonStyle(.borderedProminent).controlSize(.large).tint(primaryButton)
+        }
     }
 
     private var workspace: some View {
@@ -159,22 +301,23 @@ struct MainView: View {
                 .overlay(RoundedRectangle(cornerRadius: 17).stroke(stroke))
             if app.scope == .local { accessRow }
             if app.settings.output.inserts && !hasAccess { insertAccess }
+            SpellingNotice(spelling: app.spelling)
             transcript
             Divider()
             outputBar
-        }.padding(.horizontal, 24).padding(.vertical, 20)
+        }.padding(.horizontal, 28).padding(.top, 4).padding(.bottom, 24)
     }
 
     private var headline: String {
         if app.tryingShortcut { return app.tapCount == 0 ? "Tap " + app.chord : "Shortcut detected" }
-        if !app.ready { return "Choose a speech model" }
+        if !app.canRecord { return "Finish setup" }
         if app.idle { return "Start dictation" }
         return app.statusText + (app.phase == .listening ? "" : "…")
     }
 
     private var subtitle: String {
         if app.tryingShortcut { return "Test mode is on. The microphone stays off until you end the test." }
-        if !app.ready { return "Download a free model for this Mac or connect your own API key." }
+        if !app.canRecord { return app.ready ? "Allow the microphone in Setup to begin." : "Set up your transcription model to begin." }
         if app.phase == .listening { return "Tap again to finish, or cancel to discard." }
         if app.editing { return "Applying your instructions with " + app.settings.provider.editor }
         if !app.idle { return app.modelTitle }
@@ -184,10 +327,11 @@ struct MainView: View {
     }
 
     private var recordButton: some View {
-        let symbol = app.tryingShortcut ? "keyboard" : (!app.ready ? "arrow.down" : (app.idle ? "mic.fill" : "stop.fill"))
+        let symbol = app.tryingShortcut ? "keyboard" : (!app.canRecord ? "checklist" : (app.idle ? "mic.fill" : "stop.fill"))
         let color: Color = app.phase == .listening ? .red : primaryButton
         return Button {
             if app.tryingShortcut { app.setTryMode(false) }
+            else if !app.canRecord && app.idle { app.page = .setup }
             else if app.phase == .decoding || app.phase == .starting { app.cancel() }
             else { app.toggle() }
         } label: {
@@ -234,7 +378,7 @@ struct MainView: View {
                     Button("Turn off") { app.update(\.shortcutEnabled, false) }.disabled(!app.idle)
                 }
             } else {
-                Button("Enable") { app.update(\.shortcutEnabled, true) }.buttonStyle(.borderedProminent)
+                Button("Enable") { app.enableShortcut() }.buttonStyle(.borderedProminent)
                     .tint(primaryButton).disabled(!app.idle)
             }
         }
@@ -256,7 +400,7 @@ struct MainView: View {
             Text("Direct insertion requires Accessibility. Without it, you can copy the result.").font(.callout)
             Spacer()
             Button("Allow insertion…") {
-                hasAccess = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+                app.requestInsertion()
             }
         }
     }
@@ -325,50 +469,13 @@ struct MainView: View {
         } label: {
             HStack(spacing: 9) {
                 Image(systemName: symbol).frame(width: 18)
-                Text(title).fontWeight(selected ? .semibold : .regular)
+                Text(title).fontWeight(selected ? .semibold : .regular).lineLimit(1).minimumScaleFactor(0.9)
                 Spacer()
             }.padding(9).contentShape(Rectangle())
                 .background(selected ? accent.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 8))
         }.buttonStyle(.plain)
     }
 
-    private var preferences: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 4) {
-                category("Shortcut", "keyboard", .settings)
-                category("Indicator", "rectangle.inset.filled", .settings, .recording)
-                category("Sounds", "speaker.wave.2", .settings, .sound)
-                Divider().padding(.vertical, 7)
-                category("Models", Page.models.icon, .models)
-                category("Dictionary", Page.dictionary.icon, .dictionary)
-                category("Prompts", Page.prompts.icon, .prompts)
-                Divider().padding(.vertical, 7)
-                category("Privacy", "lock", .settings, .privacy)
-                Spacer()
-                Text("Version " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"))
-                    .font(.caption).foregroundStyle(.secondary).padding(8)
-            }.padding(12).frame(width: 164)
-            Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack {
-                        Text(app.page == .settings ? app.preferences.rawValue : app.page.rawValue).font(.title2.weight(.semibold))
-                        Spacer()
-                        if app.page == .models && app.settings.provider == .local {
-                            Button(app.busyID == "catalog" ? "Checking…" : "Check for updates") { app.refresh() }
-                                .disabled(app.busyID != nil)
-                        }
-                    }
-                    switch app.page {
-                    case .models: models
-                    case .prompts: prompts
-                    case .dictionary: dictionary
-                    default: settings
-                    }
-                }.disabled(!app.idle).frame(maxWidth: .infinity, alignment: .leading).padding(20)
-            }.id(app.page.rawValue + app.preferences.rawValue)
-        }.frame(maxHeight: .infinity)
-    }
     @ViewBuilder private var models: some View {
         Picker("Provider", selection: app.binding(\.provider)) {
             ForEach(Provider.allCases, id: \.self) { provider in Text(provider.rawValue).tag(provider) }
@@ -437,6 +544,7 @@ struct MainView: View {
         }.pickerStyle(.segmented).labelsHidden()
         Text(app.settings.cleanup.detail).foregroundStyle(.secondary)
         Divider()
+        SpellingChooser(spelling: app.spelling, local: app.settings.provider == .local, accent: accent)
         Text("Names and spellings").font(.headline)
         Text("One per line, up to 250 rules. Use GitHub for capitalization or git hub => GitHub to replace a phrase.")
             .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -464,7 +572,7 @@ struct MainView: View {
         Text(retentionText + "  ·  Stored locally  ·  Up to 500 entries").foregroundStyle(.secondary)
         if shown.isEmpty {
             ContentUnavailableView(search.isEmpty ? "No saved dictations" : "No results", systemImage: "text.bubble",
-                description: Text(app.settings.retention == 0 ? "History is off. You can enable it in Settings." : "Saved text appears here until it expires."))
+                description: Text(app.settings.retention == 0 ? "History is off. You can enable it in Privacy." : "Saved text appears here until it expires."))
                 .frame(height: 245)
         }
         LazyVStack(spacing: 10) {
@@ -538,7 +646,7 @@ struct MainView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }.card()
-        Text("Prompts are stored locally with settings. Check edited text before sending it. Choose Review in Settings to see each result first.")
+        Text("Prompts are stored locally with settings. Check edited text before sending it. Choose Review under Shortcut & output to see each result first.")
             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
@@ -656,11 +764,71 @@ struct MainView: View {
                 Text("Shortening retention deletes older entries immediately. Off clears saved history. The latest result and second clipboard can stay in memory until cleared, replaced or quit.")
                     .fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
                 Divider()
-                Label("No saved recordings, screen capture or analytics.", systemImage: "lock.shield")
+                Label("No saved recordings or analytics. Window spelling is opt-in.", systemImage: "lock.shield")
                 Text("System clipboard contents are managed by macOS and aren’t removed when history expires.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }.card()
             Button("Show local storage in Finder") { NSWorkspace.shared.open(app.store.root) }
         }
+    }
+}
+
+private struct SpellingNotice: View {
+    @ObservedObject var spelling: WindowSpelling
+    var body: some View {
+        if !spelling.selected.isEmpty {
+            HStack {
+                Label("Next local take · \(spelling.selected.count) spelling hints", systemImage: "text.viewfinder")
+                    .font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                Button("Clear hints") { spelling.clear() }
+            }
+        }
+    }
+}
+
+private struct SpellingChooser: View {
+    @ObservedObject var spelling: WindowSpelling
+    let local: Bool
+    let accent: Color
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("Spellings from a window", systemImage: "text.viewfinder").font(.headline)
+                Spacer()
+                if spelling.busy {
+                    ProgressView().controlSize(.small)
+                    Button("Cancel") { spelling.clear() }
+                } else if local {
+                    Button("Choose window…") { spelling.choose() }
+                }
+            }
+            Text(local ? "Read one image on this Mac. Choose up to eight words for the next local dictation. The image isn’t saved. Hints clear after five minutes." :
+                "Available with on-device models. Switch to On device in Models to use a window for spelling.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if !spelling.message.isEmpty { Text(spelling.message).foregroundStyle(.secondary) }
+            if !spelling.choices.isEmpty {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 118))], alignment: .leading, spacing: 7) {
+                    ForEach(spelling.choices, id: \.self) { word in
+                        let picked = spelling.draft.contains(word)
+                        Button { spelling.toggle(word) } label: {
+                            HStack {
+                                Image(systemName: picked ? "checkmark.circle.fill" : "circle")
+                                Text(word).lineLimit(1)
+                            }.foregroundStyle(picked ? accent : .primary)
+                        }.buttonStyle(.plain).disabled(!picked && spelling.draft.count >= 8).help(word)
+                    }
+                }
+                HStack {
+                    Button("Discard") { spelling.clear() }
+                    Spacer()
+                    Button("Use selected words") { spelling.finishChoosing() }.disabled(spelling.draft.isEmpty)
+                }
+            } else if !spelling.selected.isEmpty {
+                Text(spelling.selected.joined(separator: ", ")).foregroundStyle(accent)
+                SpellingNotice(spelling: spelling)
+            }
+        }.card()
     }
 }

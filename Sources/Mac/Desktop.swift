@@ -12,30 +12,63 @@ struct ModifierTap {
         62: (.control, "Right Control"), 63: (.function, "Fn / Globe")]
     private var down: (code: UInt16, count: UInt32, time: TimeInterval)?
 
-    mutating func receive(_ event: NSEvent) -> KeyChord? {
-        let count = [CGEventType.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown].reduce(UInt32(0)) {
+    private var blocked = false
+    var inGesture: Bool {
+        guard let down else { return false }
+        return (0...1.5).contains(ProcessInfo.processInfo.systemUptime - down.time)
+    }
+
+    private static var activityCount: UInt32 {
+        [CGEventType.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown].reduce(UInt32(0)) {
             $0 &+ CGEventSource.counterForEventType(.combinedSessionState, eventType: $1)
         }
-        return receive(code: event.keyCode, flags: event.modifierFlags, count: count, time: event.timestamp)
+    }
+
+    mutating func receive(_ event: NSEvent) -> KeyChord? {
+        receive(code: event.keyCode, flags: event.modifierFlags, count: Self.activityCount, time: event.timestamp)
+    }
+
+    mutating func receive(_ event: CGEvent) -> KeyChord? {
+        let code = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
+        let flags = NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue))
+        return receive(code: code, flags: flags, count: Self.activityCount, time: Double(event.timestamp) / 1e9)
     }
 
     mutating func receive(code: UInt16, flags: NSEvent.ModifierFlags, count: UInt32, time: TimeInterval) -> KeyChord? {
-        let prior = down
-        down = nil
-        guard let (flag, name) = Self.flags[code] else { return nil }
         let active = flags.intersection([.control, .shift, .option, .command, .function])
+        if let prior = down, time - prior.time > 1.5 { down = nil }
+        if blocked {
+            if active.isEmpty { blocked = false }
+            return nil
+        }
+        guard let (flag, name) = Self.flags[code] else {
+            down = nil
+            blocked = !active.isEmpty
+            return nil
+        }
         let chord = KeyChord(code: UInt32(code), modifiers: 0, label: name)
-        if code == 57 { return active.isEmpty ? chord : nil }
-        if active == flag && prior == nil {
-            down = (code, count, time)
-        } else if active.isEmpty, let prior, prior.code == code, prior.count == count,
-                  (0...1.5).contains(time - prior.time) {
+        if code == 57 {
+            down = nil
+            blocked = !active.isEmpty
+            return blocked ? nil : chord
+        }
+        if active.isEmpty {
+            defer { down = nil }
+            guard let prior = down, prior.code == code, prior.count == count,
+                  (0...1.5).contains(time - prior.time) else { return nil }
             return chord
+        }
+        if active != flag || (down != nil && down?.code != code) {
+            down = nil
+            blocked = true
+        } else if down == nil {
+            // A repeated flagsChanged for the same held side must not disarm
+            // the pending release, or reset the activity counter after typing.
+            down = (code, count, time)
         }
         return nil
     }
 }
-
 
 enum ShortcutScope: String {
     case off = "Off", local = "This window only", global = "All apps"
@@ -95,8 +128,16 @@ final class Shortcut {
 
     // In-app modifier taps do not need Accessibility or Input Monitoring. Use
     // one delivery path at a time, even when the foreground application changes.
-    private func receiveModifier(_ event: NSEvent) {
-        guard let choice = listeningFor, let key = tap.receive(event), key.code == choice.code else { return }
+    var inGesture: Bool { tap.inGesture }
+
+    var connected: Bool {
+        guard scope == .global && listeningFor != nil else { return scope != .off }
+        guard let port = eventTap else { return false }
+        return CFMachPortIsValid(port) && CGEvent.tapIsEnabled(tap: port)
+    }
+
+    private func deliverModifier(_ key: KeyChord?) {
+        guard let choice = listeningFor, key?.code == choice.code else { return }
         // Leave the system event callback before doing anything that can block,
         // such as asking a foreground app for its insertion point.
         if scope == .global {
@@ -121,8 +162,9 @@ final class Shortcut {
                 if kind == .tapDisabledByTimeout || kind == .tapDisabledByUserInput {
                     owner.tap = ModifierTap()
                     if let port = owner.eventTap { CGEvent.tapEnable(tap: port, enable: true) }
-                } else if kind == .flagsChanged, let flags = NSEvent(cgEvent: event) {
-                    owner.receiveModifier(flags)
+                } else if kind == .flagsChanged {
+                    let key = owner.tap.receive(event)
+                    owner.deliverModifier(key)
                 }
                 return Unmanaged.passUnretained(event)
             }, userInfo: Unmanaged.passUnretained(self).toOpaque())
@@ -139,7 +181,8 @@ final class Shortcut {
             }
         }
         localFlags = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
-            self?.receiveModifier(event)
+            let key = self?.tap.receive(event)
+            self?.deliverModifier(key)
             return event
         }
         guard localFlags != nil else { throw Problem("Couldn’t listen for modifier taps. Try another shortcut.") }

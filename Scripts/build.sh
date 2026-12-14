@@ -6,7 +6,7 @@ version="$(cat VERSION)"
 app=dist/OpenVoiceKey.app
 resources="$app/Contents/Resources"
 mkdir -p "$app/Contents/MacOS" "$resources" .build/OpenVoiceKey.iconset
-compile Sources/Mac/{App,Capture,Controller,Desktop,Editing,Feedback,Indicator,Recorder,Secrets,Views}.swift -o .build/OpenVoiceKey
+compile Sources/Mac/{App,Capture,Controller,Desktop,Editing,Feedback,Indicator,Recorder,Secrets,Views,WindowSpelling}.swift -o .build/OpenVoiceKey
 swift Scripts/Icon.swift
 iconutil -c icns .build/OpenVoiceKey.iconset -o "$resources/OpenVoiceKey.icns"
 cp .build/OpenVoiceKey "$app/Contents/MacOS/.OpenVoiceKey.new"

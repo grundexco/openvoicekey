@@ -62,6 +62,17 @@ import Foundation
         precondition(firstText == "Done" && secondText == "Done")
         precondition((try? Cloud.result(response, status: 401, provider: .google)) == nil)
         precondition((try? Cloud.result(response, status: 429, provider: .openAI)) == nil)
+        let window = Spelling.candidates(["Seattle. Maya Maya", "a@b.com 123 lower user.name AB123 @Ada", "CloudKit Root"])
+        precondition(window == ["Seattle", "Maya", "CloudKit", "Root"])
+        var local = Settings()
+        local.prompt.hint = "Handwritten"
+        precondition(Spelling.hint(["Maya"], settings: local) == "Handwritten\nMaya")
+        for provider in [Provider.google, .openAI] {
+            local.provider = provider
+            precondition(Spelling.hint(window, settings: local).isEmpty)
+        }
+        precondition(String(decoding: try! JSONEncoder().encode(local), as: UTF8.self).contains("Maya") == false)
+        print("PASS · spelling filter, isolated local hints and cloud exclusion")
         let sounds = Cue.allCases.map { $0.samples }
         precondition(Set(sounds.map(PCM.wave)).count == Cue.allCases.count)
         for audio in sounds {

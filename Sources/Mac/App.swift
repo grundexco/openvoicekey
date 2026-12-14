@@ -7,6 +7,8 @@ import SwiftUI
     private var window: NSWindow!
     private var badge: NSPanel!
     private var timer: Timer?
+    private var permissionTimer: Timer?
+    private let motion = BadgeMotion()
     private var activeScreen: NSScreen?
     private var isSelfTest = false
 
@@ -55,6 +57,13 @@ import SwiftUI
             timer = Timer.scheduledTimer(withTimeInterval: 900, repeats: true) { [weak self] _ in
                 Task { @MainActor in self?.maintenance() }
             }
+            permissionTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if self.app.page == .setup && self.window.isVisible { self.app.refreshAccess() }
+                    else { self.app.repairShortcutIfNeeded() }
+                }
+            }
             present()
         } catch {
             if testing { fputs("Launch failed: \(error.localizedDescription)\n", stderr); exit(1) }
@@ -71,12 +80,13 @@ import SwiftUI
     }
 
     func windowWillClose(_ notification: Notification) {
+        app.spelling.clear()
         app.preview(false)
         app.setTryMode(false)
     }
 
     @objc private func becameActive() {
-        if app.scope == .local && Shortcut.allowed { app.refreshShortcut() }
+        app.refreshAccess()
         checkStatusItem()
     }
 
@@ -84,7 +94,7 @@ import SwiftUI
 
     @objc private func screensChanged() { activeScreen = nil; sync() }
     @objc private func loseFocus() { app.loseTarget() }
-    @objc private func sleeping() { if !app.idle { app.cancel() } }
+    @objc private func sleeping() { app.spelling.clear(); if !app.idle { app.cancel() } }
     @objc private func waking() { app.refreshShortcut(); maintenance(); checkStatusItem() }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -94,18 +104,20 @@ import SwiftUI
 
     func applicationWillTerminate(_ notification: Notification) {
         timer?.invalidate()
+        permissionTimer?.invalidate()
+        app?.spelling.clear()
         app?.cancelDownload()
         app?.cancel(silent: true)
         app?.shortcut.disable()
     }
 
     private func buildWindow() {
-        let size = NSSize(width: 764, height: 580)
+        let size = NSSize(width: 912, height: 654)
         window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "OpenVoiceKey"
         window.isReleasedWhenClosed = false
-        window.contentMinSize = NSSize(width: 684, height: 516)
+        window.contentMinSize = NSSize(width: 804, height: 592)
         window.contentView = NSHostingView(rootView: MainView(app: app))
         window.setContentSize(size)
         window.center()
@@ -114,10 +126,12 @@ import SwiftUI
                         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         badge.backgroundColor = .clear
         badge.isOpaque = false
+        badge.hasShadow = false
+        badge.animationBehavior = .none
         badge.hidesOnDeactivate = false
         badge.level = .statusBar
         badge.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-        badge.contentView = NSHostingView(rootView: RecordingBadge(app: app))
+        badge.contentView = motion.host(RecordingBadge(app: app))
     }
 
     private func installItem() {
@@ -144,7 +158,8 @@ import SwiftUI
         let main = bar.addItem(withTitle: "OpenVoiceKey", action: nil, keyEquivalent: "")
         let actions = NSMenu(title: "OpenVoiceKey")
         actions.addItem(withTitle: "Show Dictation", action: #selector(home), keyEquivalent: "1").target = self
-        actions.addItem(withTitle: "Settings…", action: #selector(settings), keyEquivalent: ",").target = self
+        actions.addItem(withTitle: "Set Up Dictation…", action: #selector(setup), keyEquivalent: "").target = self
+        actions.addItem(withTitle: "Shortcut & Output…", action: #selector(settings), keyEquivalent: ",").target = self
         actions.addItem(withTitle: "Restore Menu Bar Icon", action: #selector(restoreIcon), keyEquivalent: "").target = self
         actions.addItem(.separator())
         actions.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
@@ -177,8 +192,8 @@ import SwiftUI
         if app.tryingShortcut {
             item("End shortcut test", #selector(endTest))
         } else if app.idle || app.phase == .listening {
-            let name = app.idle ? (app.ready ? "Start dictation" : "Choose a model…") : "Stop and transcribe"
-            item(name + (app.settings.shortcutEnabled ? "    " + app.chord : ""), #selector(toggle))
+            let name = app.idle ? (app.canRecord ? "Start dictation" : "Set up dictation…") : "Stop and transcribe"
+            item(name + (app.scope != .off ? "    " + app.chord : ""), #selector(toggle))
         }
         if !app.idle { item("Cancel dictation", #selector(cancel)) }
         if app.last != nil { item("Copy latest transcript", #selector(copyLatest)) }
@@ -191,14 +206,16 @@ import SwiftUI
         menu.addItem(.separator())
         item("Show dictation", #selector(home))
         item("Models…", #selector(models))
-        item("Settings…", #selector(settings))
+        item("Shortcut & Output…", #selector(settings))
+        item("Set Up Dictation…", #selector(setup))
         menu.addItem(.separator())
         item("Quit OpenVoiceKey", #selector(quit))
     }
 
     @objc private func endTest() { app.setTryMode(false) }
     @objc private func home() { app.page = .dictate; present() }
-    @objc private func settings() { app.page = .settings; present() }
+    @objc private func settings() { app.preferences = .shortcut; app.page = .settings; present() }
+    @objc private func setup() { app.page = .setup; app.refreshAccess(); present() }
     @objc private func models() { app.page = .models; present() }
     @objc private func toggle() { app.toggle() }
     @objc private func cancel() { app.cancel() }
@@ -217,7 +234,7 @@ import SwiftUI
         status.button?.contentTintColor = app.phase == .listening ? .systemRed : nil
         status.button?.toolTip = "OpenVoiceKey · " + app.statusText
         if app.idle && !app.previewing {
-            badge.orderOut(nil)
+            motion.hide(badge, animated: !isSelfTest && app.settings.badge.position == .notch)
             activeScreen = nil
             return
         }
@@ -230,21 +247,7 @@ import SwiftUI
         let point = options.origin(size: size, visible: screen.visibleFrame, safeTop: safeTop)
         let frame = NSRect(origin: point, size: size).integral
         if isSelfTest { badge.setFrame(frame, display: false); return }
-        let animate = !badge.isVisible && options.position == .notch && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if animate {
-            badge.setFrame(frame.offsetBy(dx: 0, dy: 15), display: false)
-            badge.alphaValue = 0
-            badge.orderFrontRegardless()
-            NSAnimationContext.runAnimationGroup { animation in
-                animation.duration = 0.18
-                badge.animator().setFrame(frame, display: true)
-                badge.animator().alphaValue = 1
-            }
-        } else {
-            badge.setFrame(frame, display: true)
-            badge.alphaValue = 1
-            badge.orderFrontRegardless()
-        }
+        motion.show(badge, at: frame, animated: options.position == .notch)
     }
 
     private static let fallbackIcon = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
@@ -270,6 +273,18 @@ import SwiftUI
         try FileManager.default.copyItem(at: folder.appendingPathComponent("Models/" + model.filename),
                                          to: app.store.models.appendingPathComponent(model.filename))
         guard let view = window.contentView, let menu = status.menu, app.ready else { throw Problem("Window or menu is missing.") }
+        guard !app.canRecord, !app.setupReady else { throw Problem("Missing microphone permission ignored.") }
+        app.finishSetup()
+        guard app.settings.setupCompleted != true else { throw Problem("Incomplete setup persisted.") }
+        app.testAccess(mic: .denied, insertion: true)
+        guard !app.canRecord else { throw Problem("Denied microphone accepted.") }
+        app.testAccess(mic: .authorized, insertion: false)
+        app.update(\.output, Destination.cursor)
+        guard !app.setupReady else { throw Problem("Missing insertion access ignored.") }
+        app.update(\.output, Destination.review)
+        guard app.setupReady else { throw Problem("Review incorrectly requires Accessibility.") }
+        app.finishSetup()
+        guard app.settings.setupCompleted == true, app.page == .dictate else { throw Problem("Setup did not finish.") }
         menuNeedsUpdate(menu)
         guard menu.items.contains(where: { $0.title == "Start dictation" }) else { throw Problem("Missing menu action.") }
         guard NSApp.activationPolicy() == .regular, NSApp.applicationIconImage != nil,
@@ -287,6 +302,7 @@ import SwiftUI
             try png.write(to: folder.appendingPathComponent(name + ".png"), options: .atomic)
         }
         for page in Page.allCases {
+            app.testAccess(mic: page == .setup ? .notDetermined : .authorized, insertion: false)
             app.page = page
             try await capture(page.rawValue)
         }
@@ -295,23 +311,38 @@ import SwiftUI
             app.preferences = group
             try await capture("Settings-" + group.rawValue)
         }
-        app.page = .dictate
+        app.preferences = .recording
+        try await Task.sleep(for: .milliseconds(100))
         app.preview(true)
         for style in BadgeStyle.allCases {
             app.update(\.badge.style, style)
             try await Task.sleep(for: .milliseconds(95))
-            guard let content = badge.contentView, let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) else {
+            guard app.previewing, let content = badge.contentView, let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) else {
                 throw Problem("Recording preview did not render.")
             }
             content.cacheDisplay(in: content.bounds, to: bitmap)
             try bitmap.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent(style.rawValue + ".png"))
         }
+        let restingFrame = badge.frame
+        let moves = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        motion.show(badge, at: restingFrame, animated: true, present: false)
+        motion.show(badge, at: restingFrame, animated: true, present: false)
+        guard motion.shown, motion.animating == moves else { throw Problem("Notch reveal did not start.") }
+        motion.hide(badge, animated: true)
+        motion.show(badge, at: restingFrame, animated: true, present: false)
+        try await Task.sleep(for: .milliseconds(230))
+        guard motion.shown && badge.frame == restingFrame else { throw Problem("Stale hide interrupted the notch.") }
+        motion.hide(badge, animated: true)
+        try await Task.sleep(for: .milliseconds(230))
+        guard !motion.shown, !motion.animating else { throw Problem("Notch failed to retract.") }
+        print("PASS · offscreen notch reveal, repeated updates, reversal and retraction")
         app.moveBadge(frame: CGRect(x: 115, y: 75, width: 180, height: 46),
                       visible: CGRect(x: 0, y: 0, width: 900, height: 700), display: 123)
         guard app.settings.badge.position == .custom,
               let persisted = try app.store.load(Settings.self, "settings.json"),
               persisted.badge == app.settings.badge else { throw Problem("Indicator location failed to persist.") }
         app.preview(false)
+        app.page = .dictate
         app.recordKey()
         let receiver = KeyReceiver()
         receiver.captured = { [weak self] in self?.app.finishKey($0) }
@@ -336,12 +367,22 @@ import SwiftUI
         app.preferences = .shortcut
         app.page = .settings
         try await capture("ShortcutLocal")
+        app.page = .setup
+        app.testAccess(mic: .denied, insertion: false)
+        try await capture("SetupLocal")
+        app.testAccess(mic: .authorized, insertion: true)
+        app.update(\.output, Destination.cursor)
+        guard !app.setupReady else { throw Problem("Local shortcut cannot target another app.") }
+        app.update(\.output, Destination.review)
+        print("PASS · simulated permission states, local shortcut limits and review-only setup")
         app.setTryMode(true)
         for code: UInt16 in [58, 61, 61] {
             NSApp.sendEvent(try option(code, true))
             NSApp.sendEvent(try option(code, false))
         }
-        guard app.tapCount == 2, app.idle else { throw Problem("Right Option did not reach the app.") }
+        guard app.tapCount == 2, app.idle, app.verifiedShortcut else { throw Problem("Right Option did not reach the app.") }
+        try await capture("SetupTest")
+        app.page = .settings
         try await capture("ShortcutTest")
         app.page = .dictate
         try await capture("KeyTest")
@@ -349,7 +390,35 @@ import SwiftUI
         app.update(\.shortcutEnabled, false)
         guard app.scope == .off else { throw Problem("Shortcut failed to turn off.") }
         print("PASS · regular Dock app, menu bar icon, Right Option capture and local event dispatch")
-        try await app.testRecognition(in: folder)
+        let sample = NSImage(size: NSSize(width: 620, height: 110))
+        sample.lockFocus()
+        NSColor.white.setFill()
+        NSRect(x: 0, y: 0, width: 620, height: 110).fill()
+        ("Seattle River" as NSString).draw(at: NSPoint(x: 16, y: 22),
+            withAttributes: [.font: NSFont.systemFont(ofSize: 50), .foregroundColor: NSColor.black])
+        sample.unlockFocus()
+        guard let frame = sample.cgImage(forProposedRect: nil, context: nil, hints: nil) else { throw Problem("Missing fixture.") }
+        let names = try WindowSpelling.read(frame)
+        guard names.contains("Seattle") else { throw Problem("Could not recognize sample name.") }
+        app.spelling.offer(names)
+        app.spelling.toggle("Seattle")
+        app.spelling.leaveDictionary()
+        guard app.spelling.selected.isEmpty && app.spelling.draft.isEmpty else { throw Problem("Unconfirmed terms escaped.") }
+        app.spelling.offer(names)
+        app.spelling.toggle("Seattle")
+        app.spelling.finishChoosing()
+        guard app.spelling.consume() == ["Seattle"], app.spelling.consume().isEmpty else { throw Problem("Stale spelling hints.") }
+        print("PASS · local Vision recognition on drawn text, single-use spelling hints")
+        app.useRightOption()
+        guard app.scope == .local else { throw Problem("Fixture must use only local events.") }
+        try await app.testRecognition(in: folder) {
+            NSApp.sendEvent(try option(61, true))
+            NSApp.sendEvent(try option(61, true))
+            NSApp.sendEvent(try option(61, false))
+            NSApp.sendEvent(try option(61, false))
+        }
+        print("PASS · two Right Option taps through toggle, simulated input, stop, recognition and delivery")
+        app.update(\.shortcutEnabled, false)
         try await capture("Result")
         menuNeedsUpdate(menu)
         guard menu.items.contains(where: { $0.title == "Copy latest transcript" }),
