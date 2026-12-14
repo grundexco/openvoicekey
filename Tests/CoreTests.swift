@@ -73,6 +73,13 @@ import Foundation
         }
         precondition(String(decoding: try! JSONEncoder().encode(local), as: UTF8.self).contains("Maya") == false)
         print("PASS · spelling filter, isolated local hints and cloud exclusion")
+        for anchor in BadgePosition.allCases {
+            var badge = IndicatorOptions()
+            badge.position = anchor
+            let pinnedTop: [BadgePosition] = [.notch, .topLeft, .top, .topRight]
+            precondition(badge.showsDragHandle == !pinnedTop.contains(anchor))
+        }
+        print("PASS · grip hidden on all top positions and visible after dragging")
         let sounds = Cue.allCases.map { $0.samples }
         precondition(Set(sounds.map(PCM.wave)).count == Cue.allCases.count)
         for audio in sounds {

@@ -3,20 +3,27 @@ import SwiftUI
 
 private final class Grip: NSView {
     private var offset = CGPoint.zero
+    private var pressedAt = CGPoint.zero
+    private var moved = false
     var drop: (NSWindow) -> Void = { _ in }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
     override func mouseDown(with event: NSEvent) {
         guard let window else { return }
         let mouse = NSEvent.mouseLocation
+        moved = false
+        pressedAt = mouse
         offset = CGPoint(x: mouse.x - window.frame.minX, y: mouse.y - window.frame.minY)
     }
     override func mouseDragged(with event: NSEvent) {
         let mouse = NSEvent.mouseLocation
+        guard moved || hypot(mouse.x - pressedAt.x, mouse.y - pressedAt.y) >= 4 else { return }
+        moved = true
         window?.setFrameOrigin(CGPoint(x: mouse.x - offset.x, y: mouse.y - offset.y))
     }
     override func mouseUp(with event: NSEvent) {
-        if let window { drop(window) }
+        if moved, let window { drop(window) }
+        moved = false
     }
 }
 
@@ -41,14 +48,17 @@ struct RecordingBadge: View {
     private var isNotch: Bool { app.settings.badge.position == .notch }
     private var recording: Bool { app.previewing || app.phase == .listening }
     static func size(for options: IndicatorOptions) -> CGSize {
-        CGSize(width: options.style == .minimal ? 180 : 250, height: options.position == .notch ? 44 : 46)
+        let width: CGFloat = options.style == .minimal ? 180 : 250
+        return CGSize(width: width - (options.showsDragHandle ? 0 : 18), height: options.position == .notch ? 44 : 46)
     }
 
     var body: some View {
         let rect = Self.size(for: app.settings.badge)
         HStack(spacing: 10) {
             HStack(spacing: 9) {
-                Image(systemName: "line.3.horizontal").font(.system(size: 10)).opacity(0.55)
+                if app.settings.badge.showsDragHandle {
+                    Image(systemName: "line.3.horizontal").font(.system(size: 10)).opacity(0.55)
+                }
                 if recording {
                     Circle().fill(app.previewing ? Color.cyan : .red).frame(width: 9, height: 9)
                     Text(app.previewing ? "Preview" : app.time).font(.system(size: 12, weight: .medium)).monospacedDigit()

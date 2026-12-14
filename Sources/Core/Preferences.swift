@@ -31,6 +31,12 @@ enum BadgeStyle: String, CaseIterable, Codable {
 
 struct IndicatorOptions: Codable, Equatable {
     var position = BadgePosition.notch
+    var showsDragHandle: Bool {
+        switch position {
+        case .notch, .topLeft, .top, .topRight: return false
+        case .bottomLeft, .bottom, .bottomRight, .custom: return true
+        }
+    }
     var style = BadgeStyle.waveform
     var x = 0.5
     var y = 0.5
