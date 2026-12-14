@@ -49,6 +49,32 @@ import Foundation
         TemporaryPaste.finish()
         precondition(board.string(forType: .string) == "User copied again")
         precondition(delivery.insert("Stale", fallback: true, board: board, copiedAt: oldGeneration) == .blocked)
+        // An editor can promise a writable AXSelectedText and return success
+        // without actually updating its contents. Pick one route in advance.
+        let commandBoard = NSPasteboard.withUniqueName()
+        defer { commandBoard.releaseGlobally() }
+        _ = commandBoard.setString("Synthetic command", forType: .string)
+        var calls = [String]()
+        var editor = InsertionTarget(matches: { true }, direct: { _ in calls.append("AX"); return .success },
+            paste: { calls.append("paste"); return true })
+        let current = commandBoard.changeCount
+        precondition(editor.insert("Synthetic command", fallback: true, board: commandBoard, copiedAt: current) == .pasteSent)
+        precondition(calls == ["paste"])
+        editor.isWebEditor = true
+        precondition(editor.insert("Web", fallback: true, board: commandBoard) == .pasteSent)
+        precondition(commandBoard.string(forType: .string) == "Web")
+        TemporaryPaste.finish()
+        precondition(commandBoard.string(forType: .string) == "Synthetic command")
+        precondition(editor.insert("Offline", fallback: false, board: commandBoard) == .inserted)
+        precondition(calls == ["paste", "paste", "AX"])
+        editor.paste = { calls.append("declined"); return false }
+        precondition(editor.insert("Web", fallback: true, board: commandBoard) == .blocked)
+        precondition(commandBoard.string(forType: .string) == "Synthetic command")
+        precondition(calls == ["paste", "paste", "AX", "declined"])
+        editor.matches = { false }
+        precondition(editor.insert("Wrong", fallback: true, board: commandBoard, copiedAt: commandBoard.changeCount) == .blocked)
+        precondition(calls.count == 4)
+        print("PASS · web and persistent copy use Paste first, disabled paste uses AX, failed commands never double-write")
         board.clearContents()
         _ = board.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
         precondition(delivery.insert("Protected", fallback: true, board: board) == .blocked && pastes == 1)

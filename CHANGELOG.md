@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.2 · Mac preview (unreleased)
+
+- Prefer the original editor’s Paste command for web fields and Insert and copy. A direct Accessibility write can silently fail in an embedded editor.
+- Verify native insertion, targeted Paste and a WebKit input event in separate processes using a private test pasteboard.
+
 ## 0.6.1 · Mac preview (unreleased)
 
 - Check Accessibility first for cursor insertion and reuse that grant for Right Option. Offer a second, modifier-only AppKit listener if a trusted session tap cannot connect.

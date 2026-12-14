@@ -350,6 +350,17 @@ private struct Cursor {
     let offset: CFIndex
     let writable: Bool
 
+    // WebKit may accept an AXSelectedText assignment but leave the DOM and
+    // input handlers untouched. Identify an embedded editor by capability,
+    // not by the app name or any field contents.
+    var isWebEditor: Bool {
+        var attributes: CFArray?
+        guard AXUIElementCopyAttributeNames(element, &attributes) == .success,
+              let names = attributes as? [String] else { return false }
+        return names.contains("AXDOMIdentifier") || names.contains("AXDOMClassList") ||
+               names.contains("AXEditableAncestor") || names.contains("AXARIARole")
+    }
+
     private static func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
         var result: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, key as CFString, &result) == .success else { return nil }
@@ -394,6 +405,7 @@ private struct Cursor {
     var matches: () -> Bool
     var direct: (String) -> AXError
     var paste: () -> Bool
+    var isWebEditor = false
 
     static func accepts(role: String, subrole: String?, protected: Bool, disabled: Bool,
                         editable: Bool?, selection: CFRange) -> Bool {
@@ -419,15 +431,20 @@ private struct Cursor {
             down.postToPid(cursor.pid)
             up.postToPid(cursor.pid)
             return true
-        })
+        }, isWebEditor: allowPaste && cursor.isWebEditor)
     }
 
     func insert(_ text: String, fallback: Bool, board: NSPasteboard, copiedAt: Int? = nil) -> Outcome {
         guard !text.isEmpty, matches() else { return .blocked }
-        switch direct(text) {
-        case .success: return .inserted
-        case .attributeUnsupported, .notImplemented: break
-        default: return .blocked // A timeout can mean the write happened. Never double-insert.
+        // With a persistent copy or web editor, use the app’s own paste
+        // handler first. Never try a second write after sending a command.
+        let pasteFirst = fallback && (copiedAt != nil || isWebEditor)
+        if !pasteFirst {
+            switch direct(text) {
+            case .success: return .inserted
+            case .attributeUnsupported, .notImplemented: break
+            default: return .blocked // A timeout can mean the write happened.
+            }
         }
         guard fallback, matches() else { return .blocked }
         if let copiedAt {

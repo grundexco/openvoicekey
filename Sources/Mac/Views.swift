@@ -895,10 +895,12 @@ struct MainView: View {
                 Text(app.settings.output.detail).fixedSize(horizontal: false, vertical: true).foregroundStyle(theme.secondary)
                 if app.settings.output.inserts {
                     Divider()
-                    Toggle("Use ⌘V when direct insertion is unavailable", isOn: app.binding(\.pasteFallback))
-                    Text(app.settings.output.copies ?
-                        "Sends Paste to the verified field. Insert and copy leaves your transcript on the Mac clipboard." :
-                        "Uses the Mac clipboard briefly and restores it unless you copy something else. Clipboard managers may keep the text.")
+                    Toggle("Allow ⌘V in verified text fields", isOn: app.binding(\.pasteFallback))
+                    Text(!app.settings.pasteFallback ?
+                        "Direct insertion only. Some web editors ignore direct writes." :
+                        app.settings.output.copies ?
+                        "Uses the editor’s Paste command. The transcript stays on the Mac clipboard for manual paste." :
+                        "Web editors use Paste first. The previous clipboard is restored unless you copy something else. Clipboard managers may keep the text.")
                         .font(.callout).foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 if !hasAccess && (app.settings.output.inserts || app.settings.output == .secondary) { insertAccess }

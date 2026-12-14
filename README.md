@@ -16,7 +16,7 @@ offline with Whisper or bring your own OpenAI or Google API key.
 ## Get started
 
 The Mac preview requires macOS 14 or later on Apple silicon.
-The download above is 0.4.0. The screenshots show the 0.6.1 development build.
+The download above is 0.4.0. The screenshots show the 0.6.2 development build.
 The ZIP is ad hoc signed and has no Apple notarization. macOS may prevent a
 downloaded build from opening. You can also build it locally with the steps below.
 
@@ -63,11 +63,16 @@ counts once. If another app owns Esc, use the indicator’s × button or press
 Esc twice inside OpenVoiceKey. The temporary Esc binding ends with the take.
 Cancelling cannot retract audio already sent to a cloud provider.
 
-Direct insertion uses macOS Accessibility. If the field supports a cursor
-but lacks direct insertion, OpenVoiceKey can send ⌘V to that app. This uses
-the Mac clipboard briefly. You can turn it off in **Shortcut & output**.
-The app never retries an ambiguous write with Paste. A sent paste is a
-request and an editor can still decline it.
+For Codex, browser editors and chat boxes, try **Insert and copy** with
+**Allow ⌘V in verified text fields** on. OpenVoiceKey copies the transcript
+and sends Paste directly to the original app if the cursor is still safe.
+If the destination declines Paste, the transcript stays available for ⌘V.
+
+**Insert at cursor** uses direct Accessibility insertion for native fields.
+Web editors can report that a direct write succeeded without displaying
+anything. OpenVoiceKey uses Paste first in those fields, temporarily
+replacing and restoring the clipboard. Turn off ⌘V in **Shortcut & output**
+for direct writes only. A sent Paste or uncertain write is never repeated.
 
 ## Shortcuts, recording and output
 
@@ -123,7 +128,7 @@ Transparency.
 | Insert at cursor | Default for new installs. Use the shortcut to target the original text field. |
 | System clipboard | Replace the Mac clipboard for Command-V. |
 | Second clipboard | Keep one in-memory slot in OpenVoiceKey. Use the menu bar to insert, copy or clear it. Command-V is unchanged. |
-| Insert and copy | Also replace the Mac clipboard, even if insertion fails. |
+| Insert and copy | Keep a copy on the Mac clipboard and use Paste at the original cursor when allowed. |
 
 The second clipboard is separate from history. Clearing the matching transcript,
 expiration, replacing the slot or quitting releases it. A deliberate copy to the
@@ -231,12 +236,12 @@ The model stays warm for two minutes after use.
   15 minutes while open. Off clears saved history and keeps the latest result
   and any second clipboard result in memory until replaced, cleared or quit.
 - **Copy**, **System clipboard** and **Insert and copy** replace the Mac
-  clipboard. **Insert at cursor** can use a temporary paste when direct
-  insertion is unavailable. It keeps a short-lived in-memory backup, skips
+  clipboard. **Insert at cursor** can use a temporary paste in web editors
+  and fields without direct insertion. It keeps a short-lived in-memory backup, skips
   protected or unreadable clipboard items, and restores the previous contents
   unless something else has changed them. macOS may ask to read the clipboard.
   Other apps and clipboard managers may retain copies even after history is
-  cleared. Turn off the ⌘V fallback to use only direct insertion.
+  cleared. Turn off ⌘V to use only direct insertion.
 
 ## Build from source
 
@@ -264,6 +269,7 @@ source, verifies its checksum, and links it into the Swift app. Models are separ
 | Command | What it checks |
 | --- | --- |
 | `bash Scripts/test.sh` | Cleanup, retention, session ordering, cloud request fixtures, simulated key events, sound decoding, cue timing and audio conversion |
+| `bash Scripts/test-delivery.sh` | Opt-in Mac test. Opens separate native and offline WebKit fixtures and sends targeted ⌘V with a private test pasteboard. Requires existing Accessibility and event posting access. |
 | `bash Scripts/integration.sh` | Downloads Base English into `.build` and transcribes synthetic macOS speech twice |
 | `bash Scripts/smoke.sh` | Runs the built app with isolated test data, renders each page and indicator, and checks the Dock and status item configuration, a two-tap Right Option session, permission fixtures, offscreen notch transitions, local OCR on generated text, isolated clipboards, Whisper into an AppKit text view, focus loss, dictionary, menu and deletion |
 | `bash Scripts/smoke.sh --render-states` | Adds 29 synthetic states at two window sizes in light and dark mode under `.build/smoke` |

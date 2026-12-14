@@ -89,5 +89,12 @@ API keys, private dictations or screenshots of unrelated work in reports.
     compare the running build’s access with Setup and re-add the current copy.
     Check that navigating away from a mic-off test restores normal dictation.
 
+24. In a disposable Mac session with Accessibility already granted to the
+    test runner, run `bash Scripts/test-delivery.sh`. The disposable windows
+    take focus briefly. The receiver routes the actual ⌘V to the private
+    test board using AppKit’s readSelection method. The WebKit case must
+    observe the expected content and an input event. Exit 77 means skipped.
+    Also test a real web editor manually. Do not submit the text.
+
 Run the package script before tagging a release. Verify the archive, checksum,
 version, bundled license and privacy defaults. Document which tests actually ran.

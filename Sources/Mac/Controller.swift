@@ -1194,6 +1194,19 @@ extension Controller {
             throw Problem("Insert and copy should keep the copy when insertion is unavailable.")
         }
         recovery = nil
+        editor.string = "Before  after"
+        editor.setSelectedRange(NSRange(location: 7, length: 0))
+        var writes = 0
+        fixtureTarget = InsertionTarget(matches: { editor.selectedRange() == NSRange(location: 7, length: 0) },
+            direct: { _ in writes += 1; return .success }, paste: { editor.readSelection(from: board) })
+        board.clearContents()
+        _ = board.setString("Previous", forType: .string)
+        try await runTake(moved: false)
+        guard idle, writes == 0, !activated, editor.string == "Before " + last.text + " after",
+              board.string(forType: .string) == last.text, recovery == nil else {
+            throw Problem("Insert and copy used an unreliable direct write or lost the transcript.")
+        }
+        print("PASS · Right Option through Whisper to Insert and copy with simulated false AX success")
         print("PASS · five output choices with isolated clipboards and a missing insertion target")
         print(last.text)
         await engine.unload()
