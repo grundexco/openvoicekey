@@ -67,5 +67,11 @@ API keys, private dictations or screenshots of unrelated work in reports.
 19. Compare the key press and release on laptop speakers and headphones. Listen
     for abrupt cuts and verify that a fast result leaves room for the release.
 
+20. In a fresh test profile, open Set Up Input Monitoring. Check for a native
+    request only after clicking Allow in other apps. Test prior denial, an
+    existing grant, an app missing from the list and Quit & Reopen. Confirm
+    Show in Finder selects the running build. Tap twice inside the app, then
+    twice in Finder. Only the second pair should verify global access.
+
 Run the package script before tagging a release. Verify the archive, checksum,
 version, bundled license and privacy defaults. Document which tests actually ran.

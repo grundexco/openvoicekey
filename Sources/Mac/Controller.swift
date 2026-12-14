@@ -3,9 +3,11 @@ import AVFoundation
 import SwiftUI
 
 enum Page: String, CaseIterable {
+    case shortcutGuide = "Shortcut setup"
     case setup = "Setup", dictate = "Dictate", models = "Models", prompts = "Prompts", dictionary = "Dictionary", history = "History", settings = "Settings"
     var icon: String {
         switch self {
+        case .shortcutGuide: return "keyboard"
         case .setup: return "checklist"
         case .dictate: return "waveform"
         case .models: return "square.stack.3d.up"
@@ -42,7 +44,13 @@ enum PreferencesPage: String, CaseIterable {
     private var stopped: Date?
     @Published private(set) var scope: ShortcutScope = .off
     @Published private(set) var tryingShortcut = false
-    @Published private(set) var tapCount = 0
+    @Published private(set) var trial = ShortcutTrial()
+    var tapCount: Int { trial.taps }
+    @Published private(set) var requestedListening = false
+    @Published private(set) var listenerUnavailable = false
+    var guideKey: String { holdingModifier ? chord : "Right Option" }
+    var requiresKeyChange: Bool { scope == .off || !holdingModifier }
+    private let resumeFile = "shortcut-setup.json"
     @Published var menuIconAvailable = true
     @Published var preferences = PreferencesPage.shortcut
     var resetStatusItem: (() -> Void)?
@@ -57,7 +65,15 @@ enum PreferencesPage: String, CaseIterable {
     private let testing: Bool
     private var testInput: CaptureBuffer?
     private var testBoard: NSPasteboard?
-    @Published var page = Page.dictate
+    @Published var page = Page.dictate {
+        didSet {
+            if oldValue == .shortcutGuide && page != .shortcutGuide {
+                trial = ShortcutTrial()
+                requestedListening = false
+                try? store.fm.removeItem(at: store.file(resumeFile))
+            }
+        }
+    }
     @Published private(set) var settings: Settings
     @Published private(set) var history: [Entry]
     @Published private(set) var last: Entry?
@@ -105,11 +121,11 @@ enum PreferencesPage: String, CaseIterable {
         history = try store.keep(entries, days: saved.retention)
         shortcut.action = { [weak self] in
             guard let self else { return }
-            if self.tryingShortcut {
-                self.tapCount += 1
-                if self.tapCount >= 2 { self.verifiedShortcut = true }
+            if self.tryingShortcut || self.page == .shortcutGuide {
+                self.trial.record(scope: self.scope, outside: !NSApp.isActive)
+                if self.trial.passed { self.verifiedShortcut = true }
                 self.play(self.tapCount.isMultiple(of: 2) ? .up : .down)
-                if !self.testing, self.insertionAllowed, self.settings.output.inserts,
+                if self.page != .shortcutGuide, !self.testing, self.insertionAllowed, self.settings.output.inserts,
                    !NSApp.isActive, self.scope == .global {
                     // Read cursor metadata only in the explicitly requested key test.
                     // Never insert text, change clipboards or retain a field reference.
@@ -122,6 +138,11 @@ enum PreferencesPage: String, CaseIterable {
             if saved.shortcutEnabled { applyShortcut() }
             refreshAccess()
             if saved.setupCompleted != true || !setupReady { page = .setup }
+            let resume = consumeShortcutResume()
+            if resume || CommandLine.arguments.contains("--shortcut-setup") {
+                showShortcutGuide()
+                requestedListening = resume
+            }
             checkIfDue()
         }
     }
@@ -134,7 +155,7 @@ enum PreferencesPage: String, CaseIterable {
     func setTryMode(_ enabled: Bool) {
         guard idle else { return }
         tryingShortcut = enabled && scope != .off
-        tapCount = 0
+        trial = ShortcutTrial()
         cursorTest = nil
         onChange?()
     }
@@ -194,13 +215,58 @@ enum PreferencesPage: String, CaseIterable {
         page = .dictate
     }
 
-    func allowModifier() {
-        guard !testing else { return }
-        if !CGPreflightListenEventAccess() { _ = CGRequestListenEventAccess() }
-        refreshShortcut()
-        if scope != .global, let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
-            NSWorkspace.shared.open(url)
+    func showShortcutGuide() {
+        guard idle, !capturingKey else { return }
+        if page != .shortcutGuide {
+            setTryMode(false)
+            page = .shortcutGuide
         }
+        refreshAccess()
+        if !testing { listenerUnavailable = scope == .local && Shortcut.allowed }
+    }
+
+    // During macOS Quit & Reopen, resume the mic-off test once. Save only
+    // a short-lived timestamp, never a key event, field or application name.
+    func consumeShortcutResume(now: Date = Date()) -> Bool {
+        guard let sent = try? store.load(Date.self, resumeFile) else { return false }
+        try? store.fm.removeItem(at: store.file(resumeFile))
+        return (0...300).contains(now.timeIntervalSince(sent)) && holdingModifier && settings.shortcutEnabled
+    }
+
+    func allowModifier() {
+        guard idle, !capturingKey else { return }
+        showShortcutGuide()
+        if requiresKeyChange {
+            if holdingModifier { enableShortcut() } else { useRightOption() }
+        }
+        guard scope == .local, holdingModifier else { return }
+        if requestedListening { openInputSettings(); return }
+        requestedListening = true
+        try? store.save(Date(), resumeFile)
+        guard !testing else { return }
+        InputMonitoring.begin(allowed: Shortcut.allowed, denied: InputMonitoring.denied,
+                               request: InputMonitoring.request, open: openInputSettings)
+        checkListener()
+    }
+
+    func openInputSettings() {
+        guard !testing, page == .shortcutGuide, scope == .local else { return }
+        try? store.save(Date(), resumeFile)
+        if !InputMonitoring.openSettings(open: { NSWorkspace.shared.open($0) }) {
+            error = "Open System Settings → Privacy & Security → Input Monitoring."
+        }
+    }
+
+    func revealApplication() {
+        guard !testing, page == .shortcutGuide else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+    }
+
+    func checkListener() {
+        guard page == .shortcutGuide else { return }
+        refreshAccess()
+        if scope == .local && !shortcut.inGesture { refreshShortcut() }
+        if !testing { listenerUnavailable = scope == .local && Shortcut.allowed }
     }
 
     func refreshShortcut() {
@@ -328,7 +394,12 @@ enum PreferencesPage: String, CaseIterable {
     private func applyShortcut() {
         shortcut.disable()
         defer {
-            if scope != shortcut.scope { verifiedShortcut = false }
+            if scope != shortcut.scope {
+                verifiedShortcut = false
+                trial = ShortcutTrial()
+                cursorTest = nil
+            }
+            if !testing { listenerUnavailable = shortcut.scope == .local && Shortcut.allowed }
             scope = shortcut.scope
         }
         guard settings.shortcutEnabled else { return }
@@ -465,7 +536,7 @@ enum PreferencesPage: String, CaseIterable {
         case .listening: stop()
         case .decoding: break
         case .idle:
-            guard !capturingKey, !tryingShortcut else { return }
+            guard !capturingKey, !tryingShortcut, page != .shortcutGuide else { return }
             if testing && (testInput == nil || settings.provider != .local) { return }
             preview(false)
             refreshAccess()
@@ -655,7 +726,10 @@ extension Controller {
         settings.useCustomShortcut = true
         settings.shortcutEnabled = true
         scope = .global
-        tapCount = 0
+        trial = ShortcutTrial()
+        verifiedShortcut = false
+        requestedListening = false
+        listenerUnavailable = false
         tryingShortcut = false
         busyID = nil
         recovery = nil
@@ -690,9 +764,25 @@ extension Controller {
                 precondition(!result && recovery != nil)
                 precondition((board.string(forType: .string) == demo.text) == (state == "Copied"))
             }
+        case "Guide", "GuideOff", "GuideWaiting", "GuideRetry", "GuideTest", "GuideSuccess":
+            page = .shortcutGuide
+            if state == "GuideOff" {
+                scope = .off
+                settings = Settings()
+            } else if ["Guide", "GuideWaiting", "GuideRetry"].contains(state) {
+                scope = .local
+                requestedListening = state != "Guide"
+                listenerUnavailable = state == "GuideRetry"
+                testAccess(mic: .notDetermined, insertion: false)
+            } else {
+                trial.record(scope: .global, outside: true)
+                if state == "GuideSuccess" { trial.record(scope: .global, outside: true) }
+                verifiedShortcut = trial.passed
+            }
         case "Test":
             tryingShortcut = true
-            tapCount = 2
+            trial.record(scope: .global, outside: false)
+            trial.record(scope: .global, outside: false)
         case "History":
             history = [demo, Entry(text: "Confirm the rehearsal for Thursday.", model: modelTitle, seconds: 4)]
             page = .history

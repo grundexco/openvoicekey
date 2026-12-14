@@ -64,6 +64,7 @@ struct MainView: View {
                             switch app.page {
                             case .history: history
                             case .setup: setup
+                            case .shortcutGuide: shortcutGuide
                             case .models: models
                             case .prompts: prompts
                             case .dictionary: dictionary
@@ -135,6 +136,7 @@ struct MainView: View {
     }
 
     private var title: String {
+        if app.page == .shortcutGuide { return "Shortcut setup" }
         if app.page == .setup { return "Set up dictation" }
         if app.page == .settings { return app.preferences == .shortcut ? "Shortcut & output" : app.preferences.rawValue }
         return app.page.rawValue
@@ -165,6 +167,9 @@ struct MainView: View {
                         .background(theme.panel, in: RoundedRectangle(cornerRadius: 8))
                         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(theme.rule))
                 }.buttonStyle(.plain).help("Choose a model").disabled(!app.idle)
+            } else if app.page == .shortcutGuide {
+                Button("Back to Setup") { app.page = .setup }
+                    .keyboardShortcut(.cancelAction)
             } else if app.page == .setup {
                 Button { app.refreshAccess(); app.refreshShortcut() } label: {
                     Label("Check again", systemImage: "arrow.clockwise")
@@ -218,12 +223,114 @@ struct MainView: View {
 
     private var shortcutHelp: String {
         if app.tryingShortcut {
-            return app.tapCount == 0 ? "Tap twice. The microphone stays off." :
-                "\(app.tapCount) detected · " + (app.tapCount == 1 ? "Tap once more." : "Both taps registered. End the test to dictate.")
+            if app.scope == .global {
+                if app.trial.passed { return "Both taps worked in another app. End the test to dictate." }
+                return "\(app.trial.external) of 2 taps in another app. Switch to Finder to test. Mic off."
+            }
+            return "\(app.tapCount) taps in this window. Microphone off."
         }
-        if app.scope == .local { return "This window only. Allow Input Monitoring to use the key in other apps." }
-        if app.scope == .off { return "Enable the toggle, then test it with the mic off." }
-        return app.verifiedShortcut ? "Both taps registered. Global shortcut enabled." : "All apps. Test two taps with the microphone off."
+        if app.scope == .local { return "This window only. Let macOS recognize taps in other apps." }
+        if app.scope == .off { return app.holdingModifier ? "Set up this key to work in other apps." : "Enable this shortcut or set up a single key." }
+        return app.verifiedShortcut ? "Verified in another app." : "All apps. Test two taps in another app with the microphone off."
+    }
+
+    private var shortcutGuide: some View {
+        let live = !app.requiresKeyChange && app.scope == .global
+        let retry = app.scope == .local && app.listenerUnavailable
+        let waiting = !live && !retry && app.requestedListening
+        let passed = live && app.trial.passed
+        return VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 10) {
+                Image(systemName: "mic.slash").foregroundStyle(accent)
+                Text("Microphone off during setup").font(.callout.weight(.medium))
+                Spacer()
+                Text(app.scope.rawValue).font(.callout).foregroundStyle(theme.secondary)
+            }
+            VStack(alignment: .leading, spacing: 15) {
+                HStack(spacing: 14) {
+                    Image(systemName: passed ? "checkmark.circle.fill" : "keyboard")
+                        .font(.system(size: 21)).foregroundStyle(accent)
+                        .frame(width: 44, height: 44).background(theme.selected, in: RoundedRectangle(cornerRadius: 12))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(passed ? "\(app.guideKey) works in other apps" :
+                             live ? "Test \(app.guideKey)" :
+                             retry ? "Reconnect the shortcut" :
+                             waiting ? "Turn on OpenVoiceKey" : "Use \(app.guideKey) in other apps")
+                            .font(.system(size: 19, weight: .semibold))
+                        Text(live ? "This test won’t record or insert text." :
+                             "System Settings → Privacy & Security → Input Monitoring")
+                            .font(.callout).foregroundStyle(theme.secondary)
+                    }
+                }
+                Divider()
+                if live {
+                    if passed {
+                        Text("Both taps came through. Finish setup to use the key for dictation.")
+                    } else {
+                        Text(app.trial.external == 1 ? "One tap received. Tap \(app.guideKey) once more in another app." :
+                            "Switch to Finder and tap \(app.guideKey) twice. Then come back here.")
+                        if app.tapCount > app.trial.external {
+                            Text("Taps in this window work. Switch to another app to finish the test.")
+                                .foregroundStyle(theme.secondary).font(.callout)
+                        }
+                    }
+                    HStack(spacing: 8) {
+                        ForEach(0..<2) { index in
+                            Image(systemName: index < app.trial.external ? "checkmark.circle.fill" : "circle")
+                                .font(.title3).foregroundStyle(index < app.trial.external ? accent : theme.secondary)
+                                .accessibilityHidden(true)
+                        }
+                        Text("\(min(app.trial.external, 2)) of 2 taps in another app").font(.callout)
+                        Spacer()
+                        if passed {
+                            Button("Finish") {
+                                if app.setupReady { app.finishSetup() } else { app.page = .setup }
+                            }.buttonStyle(.borderedProminent).tint(primaryButton)
+                        }
+                    }
+                } else if retry {
+                    Text("macOS reports access, but the shortcut didn’t connect. Try again or quit and reopen OpenVoiceKey.")
+                    Button("Try again") { app.checkListener() }
+                        .buttonStyle(.borderedProminent).tint(primaryButton)
+                } else if waiting {
+                    Text("Switch on OpenVoiceKey in Input Monitoring. Choose Quit & Reopen if macOS asks. We’ll check automatically.")
+                    HStack {
+                        Button("Open Input Monitoring") { app.openInputSettings() }
+                            .buttonStyle(.borderedProminent).tint(primaryButton).controlSize(.large)
+                        Button("Check again") { app.checkListener() }
+                    }
+                } else {
+                    Text("Allow Input Monitoring so OpenVoiceKey can detect the shortcut while another app is active. OpenVoiceKey doesn’t save what you type.")
+                    if app.requiresKeyChange && app.chord != app.guideKey {
+                        Text("This changes your shortcut from \(app.chord) to \(app.guideKey).")
+                            .font(.callout).foregroundStyle(theme.secondary)
+                    }
+                    Button(app.requiresKeyChange ? "Use \(app.guideKey) in other apps…" : "Allow in other apps…") {
+                        app.allowModifier()
+                    }.buttonStyle(.borderedProminent).tint(primaryButton).controlSize(.large)
+                }
+            }.card(20)
+            if waiting {
+                HStack(spacing: 14) {
+                    Image(nsImage: NSApp.applicationIconImage)
+                        .resizable().frame(width: 56, height: 56)
+                        .onDrag { InputMonitoring.appItem() }
+                        .help("Drag OpenVoiceKey to Input Monitoring")
+                        .accessibilityLabel("OpenVoiceKey app. Drag to Input Monitoring or use Show in Finder.")
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Missing from the list?").font(.headline)
+                        Text("Drag this icon into Input Monitoring. You can also use + and select the app shown in Finder.")
+                            .font(.callout).foregroundStyle(theme.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Button("Show in Finder") { app.revealApplication() }
+                }.card()
+            }
+            if !live {
+                Button("Choose a different shortcut") { app.preferences = .shortcut; app.page = .settings }
+                    .buttonStyle(.plain).foregroundStyle(accent)
+            }
+        }.fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder private var setup: some View {
@@ -254,11 +361,13 @@ struct MainView: View {
         VStack(spacing: 12) {
             row("keyboard", app.chord, shortcutHelp, done: app.scope == .global && app.verifiedShortcut) {
                 if app.scope == .off {
-                    Button("Enable") { app.enableShortcut() }
+                    if !app.holdingModifier { Button("Enable") { app.enableShortcut() } }
+                    Button("Set up " + app.guideKey + "…") { app.showShortcutGuide() }
                     Button("Change") { app.preferences = .shortcut; app.page = .settings }
                 } else {
                     if app.scope == .local && !app.tryingShortcut {
                         Button("Allow in other apps…") { app.allowModifier() }
+                            .buttonStyle(.borderedProminent).tint(primaryButton)
                     }
                     Button(app.tryingShortcut ? "End test" : "Test key") { app.setTryMode(!app.tryingShortcut) }
                 }
@@ -406,12 +515,11 @@ struct MainView: View {
     private var accessRow: some View {
         HStack(spacing: 10) {
             Image(systemName: "keyboard").foregroundStyle(theme.accent)
-            Text("To use \(app.chord) outside this window, allow Input Monitoring, then return here.")
+            Text("Let macOS recognize \(app.chord) in other apps with Input Monitoring.")
                 .font(.callout).fixedSize(horizontal: false, vertical: true)
             Spacer()
             Button("Allow in other apps…") { app.allowModifier() }
-            Button { app.refreshShortcut() } label: { Image(systemName: "arrow.clockwise") }
-                .help("Retry global shortcut").accessibilityLabel("Retry global shortcut")
+                .buttonStyle(.borderedProminent).tint(primaryButton)
         }
     }
 
@@ -493,7 +601,8 @@ struct MainView: View {
     }
 
     private func category(_ title: String, _ symbol: String, _ page: Page, _ group: PreferencesPage = .shortcut) -> some View {
-        let selected = app.page == page && (page != .settings || app.preferences == group)
+        let selected = (app.page == page && (page != .settings || app.preferences == group)) ||
+            (page == .setup && app.page == .shortcutGuide)
         return Button {
             if page == .settings { app.preferences = group }
             app.page = page

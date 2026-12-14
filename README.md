@@ -16,7 +16,7 @@ offline with Whisper or bring your own OpenAI or Google API key.
 ## Get started
 
 The Mac preview requires macOS 14 or later on Apple silicon.
-The download above is 0.4.0. The screenshots show the 0.5.0 development build.
+The download above is 0.4.0. The screenshots show the 0.5.1 development build.
 The ZIP is ad hoc signed and has no Apple notarization. macOS may prevent a
 downloaded build from opening. You can also build it locally with the steps below.
 
@@ -29,8 +29,8 @@ The app checks again when you return from System Settings.
    For other languages, open **Models** and choose a multilingual option.
 2. Choose **Shortcut & output** and click the shortcut name to choose a
    preset or record a key. For a single modifier, try **Use Right Option**.
-   If it says **This window only**, use **Allow in other apps…** to request
-   Input Monitoring.
+   If it says **This window only**, choose **Allow in other apps…** and
+   follow the [shortcut setup](#use-right-option-in-other-apps) steps.
 3. For direct insertion, select **Allow Accessibility…** in Setup. Once
    macOS grants access, choose **Use cursor**. Review and copy work without it.
 4. In **Setup**, click **Test key**. Tap twice. With direct insertion selected
@@ -63,14 +63,33 @@ Choose a preset or use **Record shortcut… → Save and enable**. A bare key
 replaces its normal action system-wide while enabled. macOS reserves some keys.
 If registration fails, OpenVoiceKey tries to restore your previous shortcut.
 
-Modifier taps work inside OpenVoiceKey without special permission. **This
-window only** means the shortcut is local. To enable it elsewhere, choose
-**Allow in other apps…**, approve Input Monitoring in macOS and return to
-OpenVoiceKey. Retry or reopen the app if macOS requires it. **All apps**
-means the global shortcut is active. The modifier listener uses modifier
-changes and aggregate event counts to ignore typing and clicks during a tap.
-Release within 1.5 seconds. Left and right Option are distinct. Caps Lock
-and Globe may still trigger system actions.
+### Use Right Option in other apps
+
+1. Open **OpenVoiceKey → Set Up Input Monitoring…** and choose **Allow in
+   other apps…**. If you have a different shortcut, the button offers to
+   switch to Right Option. With existing access you can go straight to the test.
+2. In [Input Monitoring](https://support.apple.com/guide/mac-help/mchl4cedafb6/mac),
+   turn on **OpenVoiceKey**. If you don’t see a prompt, click **Open Input
+   Monitoring**. If the app is missing, drag its icon from the setup card into
+   the list or choose **Show in Finder** to locate the running copy.
+3. Choose **Quit & Reopen** if macOS asks. The guide resumes once if the
+   app restarts within five minutes of the request. Leave the guide open,
+   switch to Finder and tap Right Option twice. Come back and click **Finish**.
+   The microphone stays off throughout the test.
+
+![Shortcut setup with an example permission request](docs/shortcut-setup.png)
+
+**This window only** means the key works inside OpenVoiceKey. **All apps**
+means the listener connected. Only two taps while a different app is active
+verify the shortcut. The guide works without reading a text field. You can
+also choose a standard combination like Control–Option–Space to skip Input
+Monitoring. Insertion into another app requires Accessibility separately.
+
+The modifier listener uses modifier changes and aggregate event counts to
+ignore typing and clicks during a tap. Release within 1.5 seconds. Left and
+right Option are distinct. Caps Lock and Globe may still trigger system actions.
+
+### Indicator and output
 
 **Indicator** defaults to a waveform below the Mac notch
 or menu bar. Choose a level meter or compact timer, and any of six top and bottom
@@ -217,7 +236,7 @@ source, verifies its checksum, and links it into the Swift app. Models are separ
 | `bash Scripts/test.sh` | Cleanup, retention, session ordering, cloud request fixtures, simulated key events, sound decoding, cue timing and audio conversion |
 | `bash Scripts/integration.sh` | Downloads Base English into `.build` and transcribes synthetic macOS speech twice |
 | `bash Scripts/smoke.sh` | Runs the built app with isolated test data, renders each page and indicator, and checks the Dock and status item configuration, a two-tap Right Option session, permission fixtures, offscreen notch transitions, local OCR on generated text, isolated clipboards, transcription, dictionary, menu and deletion |
-| `bash Scripts/smoke.sh --render-states` | Adds 22 synthetic states at two window sizes in light and dark mode under `.build/smoke` |
+| `bash Scripts/smoke.sh --render-states` | Adds 28 synthetic states at two window sizes in light and dark mode under `.build/smoke` |
 | `bash Scripts/package.sh` | Rebuilds, runs the app test, packages a ZIP with a SHA-256 checksum, verifies the icon and six sounds and launches the extracted copy |
 
 The tests use generated speech and never request microphone or Accessibility

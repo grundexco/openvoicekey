@@ -79,6 +79,12 @@ import SwiftUI
         app.checkIfDue()
     }
 
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        // A manual close ends the test. A system Quit & Reopen should resume it.
+        if app.page == .shortcutGuide { app.page = .setup }
+        return true
+    }
+
     func windowWillClose(_ notification: Notification) {
         app.spelling.clear()
         app.preview(false)
@@ -166,6 +172,7 @@ import SwiftUI
         actions.addItem(.separator())
         actions.addItem(withTitle: "Show Dictation", action: #selector(home), keyEquivalent: "1").target = self
         actions.addItem(withTitle: "Set Up Dictation…", action: #selector(setup), keyEquivalent: "").target = self
+        actions.addItem(withTitle: "Set Up Input Monitoring…", action: #selector(showGuide), keyEquivalent: "").target = self
         actions.addItem(withTitle: "Shortcut & Output…", action: #selector(settings), keyEquivalent: ",").target = self
         actions.addItem(withTitle: "Restore Menu Bar Icon", action: #selector(restoreIcon), keyEquivalent: "").target = self
         actions.addItem(.separator())
@@ -202,7 +209,9 @@ import SwiftUI
             menu.addItem(withTitle: title, action: selector, keyEquivalent: "").target = self
         }
         menu.addItem(withTitle: "\(app.statusText) · \(app.modelTitle)", action: nil, keyEquivalent: "")
-        if app.tryingShortcut {
+        if app.page == .shortcutGuide {
+            item("Show shortcut setup…", #selector(showGuide))
+        } else if app.tryingShortcut {
             item("End shortcut test", #selector(endTest))
         } else if app.idle || app.phase == .listening {
             let name = app.idle ? (app.canRecord ? "Start dictation" : "Set up dictation…") : "Stop and transcribe"
@@ -225,6 +234,7 @@ import SwiftUI
         item("Quit OpenVoiceKey", #selector(quit))
     }
 
+    @objc private func showGuide() { app.showShortcutGuide(); present() }
     @objc private func endTest() { app.setTryMode(false) }
     @objc private func home() { app.page = .dictate; present() }
     @objc private func settings() { app.preferences = .shortcut; app.page = .settings; present() }
@@ -399,15 +409,55 @@ import SwiftUI
             NSApp.sendEvent(try option(code, true))
             NSApp.sendEvent(try option(code, false))
         }
-        guard app.tapCount == 2, app.idle, app.verifiedShortcut else { throw Problem("Right Option did not reach the app.") }
+        guard app.tapCount == 2, app.idle, !app.verifiedShortcut else { throw Problem("Local taps must not verify other apps.") }
         try await capture("SetupTest")
         app.page = .settings
         try await capture("ShortcutTest")
         app.page = .dictate
         try await capture("KeyTest")
         app.setTryMode(false)
+        app.showShortcutGuide()
+        guard app.page == .shortcutGuide, !app.requestedListening else { throw Problem("Unexpected request on guide entry.") }
+        app.allowModifier()
+        guard app.requestedListening, app.scope == .local, app.consumeShortcutResume(), !app.consumeShortcutResume() else {
+            throw Problem("Input Monitoring setup did not resume exactly once.")
+        }
+        try app.store.save(Date().addingTimeInterval(-301), "shortcut-setup.json")
+        guard !app.consumeShortcutResume() else { throw Problem("Expired setup resumed.") }
+        app.allowModifier()
+        for _ in 0..<2 {
+            NSApp.sendEvent(try option(61, true))
+            NSApp.sendEvent(try option(61, false))
+        }
+        let provider = InputMonitoring.appItem()
+        guard app.tapCount == 2, app.trial.external == 0, !app.verifiedShortcut, app.idle,
+              provider.hasItemConformingToTypeIdentifier("public.file-url") else {
+            throw Problem("Input Monitoring drag item or mic-off test failed.")
+        }
+        let dragged: Data? = await withCheckedContinuation { continuation in
+            _ = provider.loadDataRepresentation(forTypeIdentifier: "public.file-url") { data, _ in
+                continuation.resume(returning: data)
+            }
+        }
+        guard let dragged, URL(dataRepresentation: dragged, relativeTo: nil)?.standardizedFileURL == Bundle.main.bundleURL.standardizedFileURL else {
+            throw Problem("Drag must select the running application bundle.")
+        }
+        try await capture("PermissionRequest")
+        app.page = .dictate
+        guard app.tapCount == 0, !app.requestedListening else { throw Problem("Setup state leaked.") }
+        print("PASS · isolated permission flow, app file drag, one-time resume and local taps kept separate")
         app.update(\.shortcutEnabled, false)
         guard app.scope == .off else { throw Problem("Shortcut failed to turn off.") }
+        app.selectShortcut(0)
+        app.showShortcutGuide()
+        guard app.requiresKeyChange, app.scope == .off else { throw Problem("Guide changed shortcut before consent.") }
+        app.allowModifier()
+        guard app.scope == .local, app.chord == "Right Option", app.requestedListening else {
+            throw Problem("Guided Right Option activation failed.")
+        }
+        app.page = .dictate
+        guard !app.consumeShortcutResume() else { throw Problem("Cancelled setup resumed.") }
+        app.update(\.shortcutEnabled, false)
         print("PASS · regular Dock app, menu bar icon, Right Option capture and local event dispatch")
         let sample = NSImage(size: NSSize(width: 620, height: 110))
         sample.lockFocus()
@@ -449,7 +499,8 @@ import SwiftUI
         if CommandLine.arguments.contains("--render-states") {
             let states = ["Ready", "Listening", "Transcribing", "Review", "Fallback", "Test", "Setup",
                           "Models", "Cloud", "History", "Starting", "Incomplete", "Copied", "Download",
-                          "Editing", "EditFailed", "Dictionary", "Prompts", "Shortcut", "Indicator", "Sounds", "Privacy"]
+                          "Editing", "EditFailed", "Dictionary", "Prompts", "Shortcut", "Indicator", "Sounds", "Privacy",
+                          "Guide", "GuideOff", "GuideWaiting", "GuideRetry", "GuideTest", "GuideSuccess"]
             for dark in [true, false] {
                 window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                 for compact in [false, true] {
@@ -471,7 +522,7 @@ import SwiftUI
                     }
                 }
             }
-            print("PASS · 22 synthetic states at both window sizes in light and dark appearances")
+            print("PASS · \(states.count) synthetic states at both window sizes in light and dark appearances")
         }
     }
 }

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1 · Mac preview (unreleased)
+
+- Ask macOS to list OpenVoiceKey in Input Monitoring when the user enables a modifier across apps. Reuse existing access when available.
+- Offer the running app as a draggable icon and a Finder selection if it is missing. Resume setup after Quit & Reopen for up to five minutes.
+- Verify two taps in another app with the mic off. Taps inside OpenVoiceKey no longer count as proof of a global shortcut.
+
 ## 0.5.0 · Mac preview (unreleased)
 
 - Add the M1 Classic app icon and a matching key on Dictate. The key lights up during capture and goes dark when processing begins.

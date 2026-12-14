@@ -4,6 +4,36 @@ import Foundation
 
 @main struct DesktopTests {
     @MainActor static func main() async throws {
+        // Use injected callbacks. Never request macOS access or open Settings here.
+        var requests = 0
+        var opens = 0
+        for allowed in [true, false] {
+            for denied in [true, false] {
+                requests = 0
+                opens = 0
+                InputMonitoring.begin(allowed: allowed, denied: denied,
+                                       request: { requests += 1 }, open: { opens += 1 })
+                precondition(requests == (allowed ? 0 : 1))
+                precondition(opens == (!allowed && denied ? 1 : 0))
+            }
+        }
+        var links = [URL]()
+        let fallback = InputMonitoring.openSettings { links.append($0); return links.count == 2 }
+        precondition(fallback && links.count == 2 && links.allSatisfy {
+            $0.scheme == "x-apple.systempreferences" && $0.query == "Privacy_ListenEvent"
+        })
+        precondition(links[0].absoluteString.contains("PrivacySecurity.extension"))
+        precondition(!InputMonitoring.openSettings { _ in false })
+        var trial = ShortcutTrial()
+        trial.record(scope: .off, outside: true)
+        trial.record(scope: .local, outside: true)
+        trial.record(scope: .global, outside: false)
+        trial.record(scope: .global, outside: true)
+        precondition(trial.taps == 3 && trial.external == 1 && !trial.passed)
+        trial.record(scope: .global, outside: true)
+        precondition(trial.passed)
+        print("PASS · request, prior denial, existing access, both Settings URLs and external tap verification")
+
         // Exercise the production sounds and scheduler without sending audio to speakers.
         var played = [Cue]()
         let assets = URL(fileURLWithPath: "Resources/Sounds", isDirectory: true)

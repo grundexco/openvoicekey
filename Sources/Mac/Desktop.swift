@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import ApplicationServices
+import IOKit.hid
 
 // Modifier taps need flagsChanged, since RegisterEventHotKey needs a non-modifier.
 // We compare event counts on press and release without subscribing to keyDown.
@@ -74,6 +75,55 @@ enum ShortcutScope: String {
     case off = "Off", local = "This window only", global = "All apps"
 }
 
+// Ask only for listening, and only from an explicit user action. Existing
+// Accessibility access can already allow a listen-only event tap.
+enum InputMonitoring {
+    static var allowed: Bool {
+        AXIsProcessTrusted() || CGPreflightListenEventAccess() ||
+            IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted
+    }
+
+    static var denied: Bool {
+        IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeDenied
+    }
+
+    static func request() {
+        _ = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
+    }
+
+    static func appItem() -> NSItemProvider {
+        NSItemProvider(object: Bundle.main.bundleURL as NSURL)
+    }
+
+    static func openSettings(open: (URL) -> Bool) -> Bool {
+        for pane in ["com.apple.settings.PrivacySecurity.extension", "com.apple.preference.security"] {
+            if let url = URL(string: "x-apple.systempreferences:" + pane + "?Privacy_ListenEvent"), open(url) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Do not open Settings over a new system prompt. A prior denial can
+    // suppress that prompt, so take the user straight to the existing switch.
+    static func begin(allowed: Bool, denied: Bool, request: () -> Void, open: () -> Void) {
+        guard !allowed else { return }
+        request()
+        if denied { open() }
+    }
+}
+
+struct ShortcutTrial {
+    private(set) var taps = 0
+    private(set) var external = 0
+    var passed: Bool { external >= 2 }
+    mutating func record(scope: ShortcutScope, outside: Bool) {
+        guard scope != .off else { return }
+        taps += 1
+        if scope == .global && outside { external += 1 }
+    }
+}
+
 final class Shortcut {
     static let labels = ["⌃ ⌥ Space", "⌃ ⇧ Space", "⌘ ⇧ Return", "⌃ ⌥ D"]
     private static let choices = [(kVK_Space, controlKey | optionKey), (kVK_Space, controlKey | shiftKey),
@@ -84,7 +134,7 @@ final class Shortcut {
     private(set) var scope = ShortcutScope.off
     private var listeningFor: KeyChord?
     static let rightOption = KeyChord(code: UInt32(kVK_RightOption), modifiers: 0, label: "Right Option")
-    static var allowed: Bool { CGPreflightListenEventAccess() || AXIsProcessTrusted() }
+    static var allowed: Bool { InputMonitoring.allowed }
     private var tap = ModifierTap()
     private var ref: EventHotKeyRef?
     private var handler: EventHandlerRef?
