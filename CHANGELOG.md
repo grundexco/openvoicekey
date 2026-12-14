@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0 · Mac preview (unreleased)
+
+- Switch apps while speaking and stop in the field you want to fill. Briefly retry when a returning browser has yet to expose the cursor.
+- Check the app, window, field and cursor again before delivery. Skip automatic insertion on timeout or when the destination becomes unsafe.
+- Close the window with the red button or ⌘W to keep the menu bar microphone and hide the Dock icon. Choose Show dictation to bring both back.
+- Add regression tests for rapid switches, two windows in one app, delayed focus and repeated menu bar reopening.
+
 ## 0.6.2 · Mac preview (unreleased)
 
 - Prefer the original editor’s Paste command for web fields and Insert and copy. A direct Accessibility write can silently fail in an embedded editor.

@@ -49,6 +49,7 @@ private let expected = "Before \(sample) after"
             try await send(mode: "direct")
             try await send(mode: "paste")
             try await send(mode: "web")
+            try await send(mode: "windows")
         } catch {
             fputs("FAIL · \(error.localizedDescription)\n", stderr)
             exit(1)
@@ -91,10 +92,33 @@ private let expected = "Before \(sample) after"
         app.activate(ignoringOtherApps: true)
         window.makeFirstResponder(window.web ?? text)
         text.setSelectedRange(NSRange(location: 7, length: 0))
+        // Two fields with identical contents and caret offsets in the same PID.
+        let first: TestWindow? = mode == "windows" ? TestWindow(
+            contentRect: window.frame.offsetBy(dx: -60, dy: 80),
+            styleMask: [.titled], backing: .buffered, defer: false
+        ) : nil
+        if let first {
+            first.title = "OpenVoiceKey • Initial field"
+            first.testBoard = window.testBoard
+            first.editor = NSTextView(frame: first.contentView!.bounds.insetBy(dx: 16, dy: 14))
+            first.editor.string = original
+            first.contentView!.addSubview(first.editor)
+            first.makeKeyAndOrderFront(nil)
+            first.makeFirstResponder(first.editor)
+            first.editor.setSelectedRange(NSRange(location: 7, length: 0))
+        }
         let end = Date().addingTimeInterval(5)
         // A command-line AppKit receiver needs an explicit application event loop.
         Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { _ in
             MainActor.assumeIsolated {
+                if let first {
+                    guard first.editor.string == original, !first.receivedPaste else { exit(4) }
+                    if first.isKeyWindow && window.testBoard.string(forType: .string) == "switch" {
+                        window.makeKeyAndOrderFront(nil)
+                        window.makeFirstResponder(text)
+                        text.setSelectedRange(NSRange(location: 7, length: 0))
+                    }
+                }
                 if let web = window.web {
                     if !web.isLoading && !window.loaded {
                         window.loaded = true
@@ -105,7 +129,7 @@ private let expected = "Before \(sample) after"
                             if value as? Bool == true && window.receivedPaste { exit(0) }
                         }
                     }
-                } else if text.string == expected && window.receivedPaste == (mode == "paste") { exit(0) }
+                } else if text.string == expected && window.receivedPaste == (mode != "direct") { exit(0) }
                 if Date() >= end { exit(2) }
             }
         }
@@ -129,7 +153,22 @@ private let expected = "Before \(sample) after"
         for _ in 0..<60 where !inFront() { try await Task.sleep(for: .milliseconds(40)) }
         guard inFront() else { throw Problem("Test editor did not activate.") }
         try await Task.sleep(for: .milliseconds(mode == "web" ? 900 : 160))
-        guard inFront(), var target = InsertionTarget.current(allowPaste: true) else {
+        if mode == "windows" {
+            guard inFront(), let initial = InsertionTarget.current(allowPaste: true), initial.matches() else {
+                throw Problem("Could not identify the first window.")
+            }
+            board.clearContents()
+            guard board.setString("switch", forType: .string) else { throw Problem("Could not switch windows.") }
+            for _ in 0..<65 {
+                try await Task.sleep(for: .milliseconds(20))
+                if !initial.matches() { break }
+            }
+            guard inFront(), !initial.matches() else { throw Problem("First window stayed eligible.") }
+            board.clearContents()
+            guard board.setString(sample, forType: .string) else { throw Problem("Could not reset test board.") }
+        }
+        guard inFront(), let pinned = StopDestination.current(allowPaste: true), pinned.pid == pid,
+              var target = await pinned.resolve() else {
             throw Problem("Test editor did not expose its insertion point.")
         }
         let verify = target.matches
@@ -140,6 +179,8 @@ private let expected = "Before \(sample) after"
             target.direct = { _ in .success }
         }
         try await Task.sleep(for: .milliseconds(130))
+        guard inFront() else { throw Problem("The disposable editor lost focus before insertion.") }
+        guard target.matches() else { throw Problem("The disposable editor's field or caret changed.") }
         let outcome = target.insert(sample, fallback: paste, board: board, copiedAt: mode == "web" ? nil : board.changeCount)
         print("Fixture", mode, "outcome", outcome)
         guard outcome == (paste ? .pasteSent : .inserted) else {

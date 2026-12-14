@@ -88,7 +88,7 @@ enum BadgeMessage: Equatable {
     var resetStatusItem: (() -> Void)?
     var holdingModifier: Bool { Shortcut.chord(for: settings)?.modifierOnly == true }
     private let mic = Microphone()
-    private var target: InsertionTarget?
+    private var destinationAtStop: StopDestination?
     private var work: Task<Void, Never>?
     private var transfer: Task<Void, Never>?
     private var watch: Task<Void, Never>?
@@ -678,7 +678,7 @@ enum BadgeMessage: Equatable {
     func toggle(fromShortcut: Bool = false) {
         switch phase {
         case .starting: cancel()
-        case .listening: stop()
+        case .listening: stop(fromShortcut: fromShortcut)
         case .decoding: break
         case .idle:
             guard !capturingKey, !tryingShortcut, page != .shortcutGuide else { return }
@@ -700,20 +700,16 @@ enum BadgeMessage: Equatable {
             stopped = nil
             play(.down)
             startedWithShortcut = fromShortcut || (!testing && !NSApp.isActive)
-            target = nil
+            clearDestination()
             notice = ""
             error = ""
             seconds = 0
             level = 0
             onChange?()
             if testing {
-                if startedWithShortcut && settings.output.inserts { target = fixtureTarget }
                 _ = session.transition(id, to: .listening)
                 onChange?()
                 return
-            }
-            if startedWithShortcut && settings.output.inserts {
-                target = InsertionTarget.current(allowPaste: settings.pasteFallback)
             }
             work = Task {
                 do {
@@ -740,7 +736,7 @@ enum BadgeMessage: Equatable {
                                 fail(Problem("Microphone disconnected. Please try again."), id)
                                 break
                             }
-                            if elapsed >= Double(PCM.maxSeconds) { stop(); break }
+                            if elapsed >= Double(PCM.maxSeconds) { stop(automatic: true); break }
                         }
                     }
                 } catch { fail(error, id) }
@@ -748,9 +744,19 @@ enum BadgeMessage: Equatable {
         }
     }
 
-    func loseTarget() { target = nil }
+    // Switching while speaking is expected. After Stop, a different app
+    // invalidates the destination even if the user subsequently returns.
+    func frontApplicationChanged(to pid: pid_t?) {
+        guard phase == .decoding, let destinationAtStop, destinationAtStop.pid != pid else { return }
+        clearDestination()
+    }
 
-    private func stop() {
+    private func clearDestination() {
+        destinationAtStop?.invalidate()
+        destinationAtStop = nil
+    }
+
+    private func stop(fromShortcut: Bool = false, automatic: Bool = false) {
         // An explicit Finish overrides a pending discard prompt.
         clearConfirmation()
         watch?.cancel()
@@ -758,6 +764,18 @@ enum BadgeMessage: Equatable {
         guard let buffer = testing ? testInput : mic.stop(), session.transition(id, to: .decoding) else { cancel(); return }
         stopped = Date()
         if !testing { feedback.afterStop(settings.sound) }
+        let externalStop = fromShortcut || (!testing && !NSApp.isActive)
+        startedWithShortcut = startedWithShortcut || externalStop
+        // Never guess a new destination when the recording limit expires.
+        if !automatic && startedWithShortcut && settings.output.inserts {
+            if testing {
+                if let field = fixtureTarget {
+                    destinationAtStop = StopDestination(pid: 101, front: { 101 }, probe: { .ready(field) })
+                }
+            } else {
+                destinationAtStop = StopDestination.current(allowPaste: settings.pasteFallback)
+            }
+        }
         onChange?()
         work = Task {
             do {
@@ -798,6 +816,9 @@ enum BadgeMessage: Equatable {
             guard session.token == id else { return }
             editing = false
         }
+        let resolved = await destinationAtStop?.resolve()
+        try Task.checkCancellation()
+        guard session.token == id else { return }
         // Even a very fast recognizer must leave time for the second Esc.
         // No clipboard, insertion or history writes before this decision.
         while let deadline = escapeDeadline, ContinuousClock.now < deadline {
@@ -813,13 +834,13 @@ enum BadgeMessage: Equatable {
             do { history = try store.keep([entry] + history, days: settings.retention) }
             catch { self.error = "Transcript ready, but history couldn’t be saved." }
         }
-        let delivered = !reviewRequired && deliver(entry)
+        let delivered = !reviewRequired && deliver(entry, to: destinationAtStop == nil ? nil : resolved)
         if !testing {
             let missedTarget = startedWithShortcut && settings.output.inserts && !delivered
             let cue: Cue = recovery != nil || !error.isEmpty || missedTarget ? .failed : .complete
             feedback.finish(cue, settings.sound, elapsed: Date().timeIntervalSince(stopped ?? .distantPast))
         }
-        target = nil
+        clearDestination()
         _ = session.transition(id, to: .idle)
         if !delivered {
             if startedWithShortcut {
@@ -865,7 +886,7 @@ enum BadgeMessage: Equatable {
         showWindow?()
     }
 
-    private func deliver(_ entry: Entry) -> Bool {
+    private func deliver(_ entry: Entry, to target: InsertionTarget? = nil) -> Bool {
         lastCopySucceeded = false
         let output = settings.output
         if output == .secondary {
@@ -890,11 +911,11 @@ enum BadgeMessage: Equatable {
             recovery = (copied ? "Copied to the Mac clipboard." : "Your text is ready to copy.",
                         !insertionAllowed ? "Allow Accessibility in Setup to insert at your cursor." :
                         startedWithShortcut ? "Couldn’t verify insertion. Check the field before pasting." :
-                        "For direct insertion, start with the shortcut in a text field.")
+                        "Finish with the shortcut while a text field is focused.")
             return false
         }
         if outcome == .pasteSent {
-            notice = copied ? "Paste sent. Text copied." : "Paste sent to the original field."
+            notice = copied ? "Paste sent. Text copied." : "Paste sent to the field selected at Stop."
             return true
         }
         notice = inserted ? (copied ? "Inserted and copied." : "Inserted at the cursor.") :
@@ -921,7 +942,7 @@ enum BadgeMessage: Equatable {
         work?.cancel()
         watch?.cancel()
         mic.stop()
-        target = nil
+        clearDestination()
         if announce { play(.cancel) }
         notice = silent ? "" : "Dictation cancelled."
         onChange?()
@@ -1145,9 +1166,19 @@ extension Controller {
             let stream = CaptureBuffer(rate: speech.processingFormat.sampleRate)
             stream.append(buffer)
             testInput = stream
+            let fieldAtStop = fixtureTarget
+            fixtureTarget = nil
             try tap()
-            if moved { loseTarget() }
+            // Visit other apps while listening, then return and stop in the
+            // same event turn. A stale activation for the correct PID is safe.
+            for pid: pid_t in [101, 202, 303, 101] { frontApplicationChanged(to: pid) }
+            fixtureTarget = fieldAtStop
             try tap()
+            frontApplicationChanged(to: 101)
+            if moved {
+                frontApplicationChanged(to: 202)
+                frontApplicationChanged(to: 101)
+            }
             await work?.value
         }
         try await runTake(moved: false)
@@ -1174,7 +1205,7 @@ extension Controller {
         }
         dismissMessage()
         recovery = nil
-        print("PASS · toggle through Whisper into NSTextView, clipboard restored, focus loss offers Copy without activation")
+        print("PASS · switch away and back before Stop, Whisper into last field, later switch blocks paste even after returning")
         update(\.output, Destination.clipboard)
         let another = Entry(text: "Another result", model: "test", seconds: 2)
         guard deliver(another), board.string(forType: .string) == another.text, secondary == last else {

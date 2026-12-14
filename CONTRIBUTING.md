@@ -20,9 +20,12 @@ API keys, private dictations or screenshots of unrelated work in reports.
 3. Dictate into an empty TextEdit document. Confirm the cursor receives the
    transcript once. Repeat in a browser and an editor. A manual copy result
    is expected when the field cannot be verified.
-4. Switch apps or move the cursor before recognition finishes. Confirm that
-   the wrong field receives no text. Verify normal dictation leaves clipboard
-   contents unchanged. Test a selection and a blank secure field with fake text.
+4. Switch to a browser while speaking, return to the editor and stop
+   immediately. Confirm one insertion. Repeat with two windows of one app
+   and a long transcript. Then switch apps after Stop and return during
+   recognition. Verify no insertion, including after moving the cursor,
+   selecting text or focusing an empty secure field. Check that temporary
+   Paste restores the clipboard and Insert and copy keeps the transcript.
 5. Press Esc once or hold it and confirm recording continues. Press twice
    within two seconds while recording and again during transcription. Verify
    no delivery or history entry. Test Escape in another app after the take.
@@ -46,8 +49,10 @@ API keys, private dictations or screenshots of unrelated work in reports.
     The count should be two and the mic should remain off. Check the local
     fallback before allowing Input Monitoring. Check All apps with a disposable
     text editor focused, including after sleep and after reopening the app.
-13. Close the window, reopen it from the Dock and try Restore Menu Bar Icon.
-    Check both menus and verify only one microphone item appears.
+13. Click the red close button. Verify the Dock icon disappears and the
+    menu bar microphone and shortcut still work. Choose Show dictation and
+    check that the same window and Dock icon return. Repeat with ⌘W. Check
+    Quit OpenVoiceKey and verify only one microphone item appears.
 14. Preview each sound. Test mute, volume and a cancelled take. A fast result
     skips processing. A slower result plays one processing cue. Check that
     speaker playback does not create a spurious transcript on a silent take.
@@ -76,8 +81,8 @@ API keys, private dictations or screenshots of unrelated work in reports.
     Show in Finder selects the running build. Tap twice inside the app, then
     twice in Finder. Only the second pair should verify global access.
 
-21. Test insertion in TextEdit and a web editor. Verify that the original
-    field keeps focus, that a new clipboard copy wins during a temporary
+21. Test insertion in TextEdit and a web editor. Verify that the field
+    focused at Stop keeps focus, that a new clipboard copy wins during a temporary
     paste, and that no direct write is duplicated. Disable the ⌘V fallback
     and check that the indicator offers Copy when direct insertion fails.
 

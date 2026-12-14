@@ -95,9 +95,18 @@ import SwiftUI
     }
 
     func windowWillClose(_ notification: Notification) {
+        guard notification.object as? NSWindow === window else { return }
         app.spelling.clear()
         app.preview(false)
         app.setTryMode(false)
+        // Wait for AppKit to finish closing, and ignore a rapid reopen.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.window.isVisible else { return }
+            if self.status.button == nil || !self.status.isVisible { self.installItem() }
+            guard self.status.button != nil, self.status.isVisible else { return }
+            NSApp.setActivationPolicy(.accessory)
+            self.checkStatusItem()
+        }
     }
 
     @objc private func becameActive() {
@@ -108,7 +117,11 @@ import SwiftUI
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     @objc private func screensChanged() { activeScreen = nil; sync() }
-    @objc private func loseFocus() { app.loseTarget() }
+    @objc private func loseFocus() {
+        // Notifications for the switch immediately before Stop can arrive
+        // late. Check the actual foreground PID before invalidating the field.
+        app.frontApplicationChanged(to: NSWorkspace.shared.frontmostApplication?.processIdentifier)
+    }
     @objc private func sleeping() { app.spelling.clear(); if !app.idle { app.cancel() } }
     @objc private func waking() { app.refreshShortcut(); maintenance(); checkStatusItem() }
 
@@ -132,6 +145,7 @@ import SwiftUI
         window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "OpenVoiceKey"
+        window.standardWindowButton(.closeButton)?.toolTip = "Close to menu bar · ⌘W"
         window.titlebarAppearsTransparent = true
         window.backgroundColor = NSColor(name: nil) { appearance in
             let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
@@ -188,7 +202,7 @@ import SwiftUI
         actions.addItem(withTitle: "Shortcut & Output…", action: #selector(settings), keyEquivalent: ",").target = self
         actions.addItem(withTitle: "Restore Menu Bar Icon", action: #selector(restoreIcon), keyEquivalent: "").target = self
         actions.addItem(.separator())
-        actions.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        actions.addItem(withTitle: "Close to Menu Bar", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         actions.addItem(withTitle: "Quit OpenVoiceKey", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         main.submenu = actions
         let editing = bar.addItem(withTitle: "Edit", action: nil, keyEquivalent: "")
@@ -300,6 +314,7 @@ import SwiftUI
     }
 
     private func present() {
+        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -449,6 +464,40 @@ import SwiftUI
         receiver.flagsChanged(with: try option(61, false))
         guard app.scope == .local, app.settings.shortcutEnabled, app.chord == "Right Option" else {
             throw Problem("Recording did not enable Right Option.")
+        }
+        if CommandLine.arguments.contains("--check-window") {
+            present()
+            try await Task.sleep(for: .milliseconds(350))
+            for iteration in 0..<2 {
+                guard window.isVisible, NSApp.activationPolicy() == .regular,
+                      let red = window.standardWindowButton(.closeButton) else { throw Problem("Missing close control.") }
+                if iteration == 0 { red.performClick(nil) } else { window.performClose(nil) }
+                try await Task.sleep(for: .milliseconds(420))
+                guard !window.isVisible, NSApp.activationPolicy() == .accessory,
+                      status.isVisible, status.button?.image != nil, app.scope == .local else {
+                    throw Problem("Closing failed to leave the menu bar active without a Dock icon.")
+                }
+                app.setTryMode(true)
+                NSApp.sendEvent(try option(61, true))
+                NSApp.sendEvent(try option(61, false))
+                guard app.tapCount == 1, app.idle, !window.isVisible else {
+                    throw Problem("Shortcut was lost or activated a closed window.")
+                }
+                app.setTryMode(false)
+                menuNeedsUpdate(menu)
+                guard let index = menu.items.firstIndex(where: { $0.action == #selector(home) }),
+                      menu.items.contains(where: { $0.action == #selector(quit) }) else {
+                    throw Problem("Missing menu bar open or quit action.")
+                }
+                menu.performActionForItem(at: index)
+                try await Task.sleep(for: .milliseconds(500))
+                guard window.isVisible, NSApp.activationPolicy() == .regular, app.page == .dictate,
+                      NSApp.windows.filter({ $0 === window }).count == 1 else {
+                    throw Problem("Menu bar did not restore the main window.")
+                }
+            }
+            print("PASS · real red close, menu-bar-only activation, local shortcut, Show dictation, Dock restoration twice")
+            window.orderOut(nil)
         }
         app.preferences = .shortcut
         app.page = .settings

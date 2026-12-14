@@ -16,7 +16,7 @@ offline with Whisper or bring your own OpenAI or Google API key.
 ## Get started
 
 The Mac preview requires macOS 14 or later on Apple silicon.
-The download above is 0.4.0. The screenshots show the 0.6.2 development build.
+The download above is 0.4.0. The screenshots show the 0.7.0 development build.
 The ZIP is ad hoc signed and has no Apple notarization. macOS may prevent a
 downloaded build from opening. You can also build it locally with the steps below.
 
@@ -48,16 +48,19 @@ current build in System Settings, return to **Setup** and click **Check again**.
 An ad hoc build may need permission again. A shortcut that works in this
 window can still require additional access for other applications.
 
-Closing the window leaves the app running. Click its Dock icon to reopen it.
-Use the microphone in the menu bar or right-click the Dock icon for controls.
-If the microphone disappears, try **OpenVoiceKey → Restore Menu Bar Icon**.
-A crowded menu bar can still hide items.
+Click the red close button or press **⌘W** to hide the window and Dock icon.
+The shortcut stays active. Click the menu bar microphone and choose
+**Show dictation** to bring both back, or **Quit OpenVoiceKey** to exit.
+If the menu bar is crowded, open the app again from Finder.
 
-When you start with the shortcut, the app checks the original app, field
-and cursor again before inserting. It skips secure fields, selections and
-targets it cannot verify. If the target changes, click **Copy** on the
-indicator. OpenVoiceKey stays in the background. Recordings stop after
-three minutes. Press **Esc twice within two seconds** to discard a recording
+Switch apps and windows freely while speaking. Put the cursor where you
+want the transcript and tap the shortcut to stop. Leave the cursor there
+until the text arrives. OpenVoiceKey checks the destination again before
+inserting. If you switch apps after stopping, select text, or focus a secure
+field, it skips insertion. Use **Copy** on the indicator if needed. The
+three-minute automatic stop also skips insertion.
+
+Press **Esc twice within two seconds** to discard a recording
 or pending transcription. The first press shows a reminder. Holding Esc
 counts once. If another app owns Esc, use the indicator’s × button or press
 Esc twice inside OpenVoiceKey. The temporary Esc binding ends with the take.
@@ -65,7 +68,7 @@ Cancelling cannot retract audio already sent to a cloud provider.
 
 For Codex, browser editors and chat boxes, try **Insert and copy** with
 **Allow ⌘V in verified text fields** on. OpenVoiceKey copies the transcript
-and sends Paste directly to the original app if the cursor is still safe.
+and sends Paste to the app you focused at Stop if it can still verify the cursor.
 If the destination declines Paste, the transcript stays available for ⌘V.
 
 **Insert at cursor** uses direct Accessibility insertion for native fields.
@@ -125,10 +128,10 @@ Transparency.
 | After dictation | Result |
 | --- | --- |
 | Review in OpenVoiceKey | Choose View on the indicator to review the result. |
-| Insert at cursor | Default for new installs. Use the shortcut to target the original text field. |
+| Insert at cursor | Default for new installs. Stop with the shortcut in the field you want to fill. |
 | System clipboard | Replace the Mac clipboard for Command-V. |
 | Second clipboard | Keep one in-memory slot in OpenVoiceKey. Use the menu bar to insert, copy or clear it. Command-V is unchanged. |
-| Insert and copy | Keep a copy on the Mac clipboard and use Paste at the original cursor when allowed. |
+| Insert and copy | Keep a copy on the Mac clipboard and paste at the cursor you chose at Stop when allowed. |
 
 The second clipboard is separate from history. Clearing the matching transcript,
 expiration, replacing the slot or quitting releases it. A deliberate copy to the
@@ -269,10 +272,11 @@ source, verifies its checksum, and links it into the Swift app. Models are separ
 | Command | What it checks |
 | --- | --- |
 | `bash Scripts/test.sh` | Cleanup, retention, session ordering, cloud request fixtures, simulated key events, sound decoding, cue timing and audio conversion |
-| `bash Scripts/test-delivery.sh` | Opt-in Mac test. Opens separate native and offline WebKit fixtures and sends targeted ⌘V with a private test pasteboard. Requires existing Accessibility and event posting access. |
+| `bash Scripts/test-delivery.sh` | Opt-in Mac test. Checks direct insertion, targeted ⌘V, offline WebKit and two windows in the same app using a private test pasteboard. Requires existing Accessibility and event posting access. |
 | `bash Scripts/integration.sh` | Downloads Base English into `.build` and transcribes synthetic macOS speech twice |
 | `bash Scripts/smoke.sh` | Runs the built app with isolated test data, renders each page and indicator, and checks the Dock and status item configuration, a two-tap Right Option session, permission fixtures, offscreen notch transitions, local OCR on generated text, isolated clipboards, Whisper into an AppKit text view, focus loss, dictionary, menu and deletion |
-| `bash Scripts/smoke.sh --render-states` | Adds 29 synthetic states at two window sizes in light and dark mode under `.build/smoke` |
+| `bash Scripts/smoke.sh --render-states` | Checks 34 synthetic states at two window sizes in light and dark mode under `.build/smoke` |
+| `bash Scripts/smoke.sh --check-window` | Closes the main window twice and checks menu bar controls, shortcut handling and Dock restoration |
 | `bash Scripts/smoke.sh --check-panel` | Briefly shows the preview panel, tests its motion and reports access status without requesting permission |
 | `bash Scripts/package.sh` | Rebuilds, runs the app test, packages a ZIP with a SHA-256 checksum, verifies the icon and six sounds and launches the extracted copy |
 

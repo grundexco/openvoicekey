@@ -343,9 +343,68 @@ final class Shortcut {
     }
 }
 
+// Pin the destination when the user finishes speaking. A browser may need
+// a few frames to expose its editor after an app switch. Retry only missing
+// focus metadata in that process and window, never a rejected selection.
+@MainActor final class StopDestination {
+    enum Probe { case ready(InsertionTarget), pending, blocked }
+    let pid: pid_t
+    private var target: InsertionTarget?
+    private var retries: Task<InsertionTarget?, Never>?
+
+    init(pid: pid_t, front: @escaping () -> pid_t?, probe: @escaping () -> Probe) {
+        self.pid = pid
+        guard front() == pid else { return }
+        switch probe() {
+        case .ready(let value): target = value
+        case .blocked: break
+        case .pending:
+            retries = Task { @MainActor in
+                let limit = ContinuousClock.now.advanced(by: .milliseconds(550))
+                for milliseconds in [20, 40, 65, 90, 120, 145] {
+                    do { try await Task.sleep(for: .milliseconds(milliseconds)) } catch { return nil }
+                    guard !Task.isCancelled, ContinuousClock.now < limit, front() == pid else { return nil }
+                    switch probe() {
+                    case .ready(let value): return value
+                    case .blocked: return nil
+                    case .pending: continue
+                    }
+                }
+                return nil
+            }
+        }
+    }
+
+    static func current(allowPaste: Bool) -> StopDestination? {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              pid != ProcessInfo.processInfo.processIdentifier, AXIsProcessTrusted() else { return nil }
+        var window: AXUIElement?
+        return StopDestination(pid: pid, front: { NSWorkspace.shared.frontmostApplication?.processIdentifier }) {
+            Cursor.probe(pid: pid, window: &window, allowPaste: allowPaste)
+        }
+    }
+
+    func invalidate() {
+        retries?.cancel()
+        retries = nil
+        target = nil
+    }
+
+    func resolve() async -> InsertionTarget? {
+        if let pending = retries {
+            let result = await pending.value
+            guard retries != nil, !Task.isCancelled else { return nil }
+            retries = nil
+            target = result
+        }
+        return target
+    }
+}
+
 // Only the requested transcript goes to the target. Never read field contents.
 private struct Cursor {
     let pid: pid_t
+    let window: AXUIElement?
     let element: AXUIElement
     let offset: CFIndex
     let writable: Bool
@@ -367,35 +426,65 @@ private struct Cursor {
         return result
     }
 
-    @MainActor static func current() -> Self? {
+    private static func element(_ node: AXUIElement, _ key: String) -> AXUIElement? {
+        guard let value = attribute(node, key), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+
+    @MainActor static func probe(pid: pid_t, window: inout AXUIElement?, allowPaste: Bool) -> StopDestination.Probe {
+        var rejected = false
+        guard let cursor = read(pid: pid, window: &window, rejected: &rejected) else {
+            return rejected ? .blocked : .pending
+        }
+        guard cursor.writable || allowPaste else { return .blocked }
+        return .ready(InsertionTarget.make(cursor, allowPaste: allowPaste))
+    }
+
+    @MainActor private static func read(pid: pid_t, window: inout AXUIElement?, rejected: inout Bool) -> Self? {
+        rejected = true
         guard AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
-              let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
-              pid != ProcessInfo.processInfo.processIdentifier else { return nil }
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return nil }
         let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.20)
-        guard let focused = attribute(app, kAXFocusedUIElementAttribute),
-              CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
-        let field = focused as! AXUIElement
-        AXUIElementSetMessagingTimeout(field, 0.20)
+        AXUIElementSetMessagingTimeout(app, 0.15)
+        let focusedWindow = element(app, kAXFocusedWindowAttribute)
+        if let prior = window {
+            guard let focusedWindow, CFEqual(prior, focusedWindow) else { return nil }
+        } else { window = focusedWindow }
+        rejected = false
+        guard let field = element(app, kAXFocusedUIElementAttribute) else { return nil }
+        AXUIElementSetMessagingTimeout(field, 0.15)
         var owner: pid_t = 0
         guard AXUIElementGetPid(field, &owner) == .success, owner == pid,
-              let role = attribute(field, kAXRoleAttribute) as? String,
-              let range = attribute(field, kAXSelectedTextRangeAttribute),
-              CFGetTypeID(range) == AXValueGetTypeID() else { return nil }
+              let role = attribute(field, kAXRoleAttribute) as? String else { return nil }
+        let subrole = attribute(field, kAXSubroleAttribute) as? String
+        let editable = attribute(field, "AXEditable") as? Bool
+        rejected = true
+        guard attribute(field, "AXProtectedContent") as? Bool != true,
+              attribute(field, kAXEnabledAttribute) as? Bool != false,
+              subrole?.localizedCaseInsensitiveContains("secure") != true else { return nil }
+        if role == "AXGroup" || role == "AXWindow" || (role == "AXWebArea" && editable != true) {
+            rejected = false
+            return nil
+        }
+        guard let range = attribute(field, kAXSelectedTextRangeAttribute),
+              CFGetTypeID(range) == AXValueGetTypeID() else {
+            rejected = ![kAXTextAreaRole, kAXTextFieldRole, "AXSearchField"].contains(role)
+            return nil
+        }
         var selection = CFRange()
         guard AXValueGetValue(range as! AXValue, .cfRange, &selection),
-              InsertionTarget.accepts(role: role, subrole: attribute(field, kAXSubroleAttribute) as? String,
-                protected: attribute(field, "AXProtectedContent") as? Bool == true,
-                disabled: attribute(field, kAXEnabledAttribute) as? Bool == false,
-                editable: attribute(field, "AXEditable") as? Bool, selection: selection)
-        else { return nil }
+              InsertionTarget.accepts(role: role, subrole: subrole, protected: false, disabled: false,
+                                      editable: editable, selection: selection) else { return nil }
         var writable = DarwinBoolean(false)
         let direct = AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &writable) == .success && writable.boolValue
-        return Self(pid: pid, element: field, offset: selection.location, writable: direct)
+        return Self(pid: pid, window: window, element: field, offset: selection.location, writable: direct)
     }
 
     @MainActor func matches() -> Bool {
-        guard let now = Self.current(), now.pid == pid, CFEqual(now.element, element), now.offset == offset else { return false }
+        var expected = window
+        var rejected = false
+        guard let now = Self.read(pid: pid, window: &expected, rejected: &rejected),
+              CFEqual(now.element, element), now.offset == offset else { return false }
         return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid && !IsSecureEventInputEnabled()
     }
 }
@@ -416,7 +505,14 @@ private struct Cursor {
     }
 
     static func current(allowPaste: Bool = true) -> Self? {
-        guard let cursor = Cursor.current(), cursor.writable || allowPaste else { return nil }
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              pid != ProcessInfo.processInfo.processIdentifier else { return nil }
+        var window: AXUIElement?
+        guard case .ready(let target) = Cursor.probe(pid: pid, window: &window, allowPaste: allowPaste) else { return nil }
+        return target
+    }
+
+    fileprivate static func make(_ cursor: Cursor, allowPaste: Bool) -> Self {
         return Self(matches: { cursor.matches() }, direct: { text in
             guard cursor.writable else { return .attributeUnsupported }
             return AXUIElementSetAttributeValue(cursor.element, kAXSelectedTextAttribute as CFString, text as CFString)

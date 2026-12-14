@@ -12,10 +12,10 @@ enum Destination: String, Codable, CaseIterable {
     var detail: String {
         switch self {
         case .review: return "Show the finished text for review without changing either clipboard."
-        case .cursor: return "Use the shortcut to insert where you started. If the cursor moves, choose Copy on the indicator."
+        case .cursor: return "Switch apps while speaking. Stop in the text field where you want the result."
         case .clipboard: return "Replace the Mac clipboard after each dictation. Paste with ⌘V. Clipboard managers and other devices may receive it."
         case .secondary: return "Keep one result in memory until replaced, cleared, expired or quit. Insert it from the menu bar or copy it manually. ⌘V is unchanged."
-        case .both: return "Replace the Mac clipboard even if direct insertion fails. Clipboard managers and other devices may receive it."
+        case .both: return "Paste where you stop and keep a copy on the Mac clipboard. Clipboard managers and other devices may receive it."
         }
     }
 }

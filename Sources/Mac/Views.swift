@@ -986,7 +986,7 @@ struct MainView: View {
                 Spacer()
                 Button("Restore icon") { app.resetStatusItem?() }
             }
-            Text("If the menu bar is crowded, macOS may hide icons. You can also right-click the Dock icon for dictation controls.")
+            Text("Close the window to keep only the menu bar microphone. Choose Show dictation to bring the window and Dock icon back.")
                 .font(.caption).foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
         case .privacy:
             VStack(alignment: .leading, spacing: 10) {

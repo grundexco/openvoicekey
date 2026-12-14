@@ -21,6 +21,38 @@ import Foundation
             precondition(!InsertionTarget.accepts(role: role, subrole: subrole, protected: sensitive,
                                                    disabled: disabled, editable: editable, selection: range))
         }
+        var simulatedFront: pid_t = 12
+        var attempts = 0
+        let stub = InsertionTarget(matches: { true }, direct: { _ in .success }, paste: { true })
+        for delayed in [0, 1, 3, 5] {
+            attempts = 0
+            let selection = StopDestination(pid: 12, front: { simulatedFront }) {
+                attempts += 1
+                return attempts <= delayed ? .pending : .ready(stub)
+            }
+            let result = await selection.resolve()
+            precondition(result != nil && attempts == delayed + 1)
+        }
+        attempts = 0
+        let denied = StopDestination(pid: 12, front: { simulatedFront }) {
+            attempts += 1
+            return attempts == 1 ? .blocked : .ready(stub)
+        }
+        let deniedResult = await denied.resolve()
+        precondition(deniedResult == nil && attempts == 1)
+        let switching = StopDestination(pid: 12, front: { simulatedFront }) { .pending }
+        simulatedFront = 23
+        let wrongProcess = await switching.resolve()
+        precondition(wrongProcess == nil)
+        let cancelled = StopDestination(pid: 23, front: { simulatedFront }) { .pending }
+        cancelled.invalidate()
+        let discarded = await cancelled.resolve()
+        precondition(discarded == nil)
+        var misses = 0
+        let timeout = StopDestination(pid: 23, front: { simulatedFront }) { misses += 1; return .pending }
+        let unavailable = await timeout.resolve()
+        precondition(unavailable == nil && (2...7).contains(misses))
+        print("PASS · immediate, delayed, unavailable and blocked stop targets, process changes and cancellation")
         var pastes = 0
         var directWrites = 0
         var focus = true
