@@ -25,6 +25,8 @@ enum PreferencesPage: String, CaseIterable {
 
 enum BadgeMessage: Equatable {
     case review, copy, copied, attention, failed
+    case localKey, keyOne, keyPassed, otherKey, access
+    var isTrial: Bool { [.localKey, .keyOne, .keyPassed, .otherKey].contains(self) }
     var title: String {
         switch self {
         case .review: return "Review ready"
@@ -32,6 +34,11 @@ enum BadgeMessage: Equatable {
         case .copied: return "Copied · ⌘V"
         case .attention: return "Check result"
         case .failed: return "Dictation failed"
+        case .keyOne: return "Mic off · 1 of 2 taps"
+        case .keyPassed: return "Mic off · Test passed"
+        case .localKey: return "Test in another app"
+        case .otherKey: return "Try the modifier key"
+        case .access: return "No access"
         }
     }
 }
@@ -70,6 +77,9 @@ enum BadgeMessage: Equatable {
     var tapCount: Int { trial.taps }
     @Published private(set) var requestedListening = false
     @Published private(set) var listenerUnavailable = false
+    private let candidate = Shortcut()
+    @Published private(set) var candidateScope: ShortcutScope = .off
+    var guideScope: ShortcutScope { requiresKeyChange ? candidateScope : scope }
     var guideKey: String { holdingModifier ? chord : "Right Option" }
     var requiresKeyChange: Bool { scope == .off || !holdingModifier }
     private let resumeFile = "shortcut-setup.json"
@@ -89,7 +99,13 @@ enum BadgeMessage: Equatable {
     private var testBoard: NSPasteboard?
     @Published var page = Page.dictate {
         didSet {
+            if page != oldValue && tryingShortcut { setTryMode(false) }
             if oldValue == .shortcutGuide && page != .shortcutGuide {
+                candidate.disable()
+                candidate.action = nil
+                candidateScope = .off
+                listenerUnavailable = false
+                if badgeMessage?.isTrial == true { dismissMessage() }
                 trial = ShortcutTrial()
                 requestedListening = false
                 try? store.fm.removeItem(at: store.file(resumeFile))
@@ -148,15 +164,11 @@ enum BadgeMessage: Equatable {
         shortcut.action = { [weak self] in
             guard let self else { return }
             if self.tryingShortcut || self.page == .shortcutGuide {
-                self.trial.record(scope: self.scope, outside: !NSApp.isActive)
-                if self.trial.passed { self.verifiedShortcut = true }
-                self.play(self.tapCount.isMultiple(of: 2) ? .up : .down)
-                if self.page != .shortcutGuide, !self.testing, self.insertionAllowed, self.settings.output.inserts,
-                   !NSApp.isActive, self.scope == .global {
-                    // Read cursor metadata only in the explicitly requested key test.
-                    // Never insert text, change clipboards or retain a field reference.
-                    self.cursorTest = InsertionTarget.current(allowPaste: self.settings.pasteFallback) != nil
+                if self.page == .shortcutGuide && self.requiresKeyChange {
+                    self.display(.otherKey)
+                    return
                 }
+                self.recordTrial(scope: self.scope, outside: !NSApp.isActive)
             } else if self.escapeIsToggle && !self.idle {
                 self.pressEscape()
             } else { self.toggle(fromShortcut: true) }
@@ -167,7 +179,9 @@ enum BadgeMessage: Equatable {
             refreshAccess()
             if saved.setupCompleted != true || !setupReady { page = .setup }
             let resume = consumeShortcutResume()
-            if resume || CommandLine.arguments.contains("--shortcut-setup") {
+            if CommandLine.arguments.contains("--setup") {
+                page = .setup
+            } else if resume || CommandLine.arguments.contains("--shortcut-setup") {
                 showShortcutGuide()
                 requestedListening = resume
             }
@@ -182,6 +196,7 @@ enum BadgeMessage: Equatable {
 
     func setTryMode(_ enabled: Bool) {
         guard idle else { return }
+        if badgeMessage?.isTrial == true { dismissMessage() }
         tryingShortcut = enabled && scope != .off
         trial = ShortcutTrial()
         cursorTest = nil
@@ -198,6 +213,11 @@ enum BadgeMessage: Equatable {
     }
 
     func repairShortcutIfNeeded() {
+        if !testing, page == .shortcutGuide, requiresKeyChange, candidateScope != .off,
+           !candidate.inGesture, (candidateScope == .local && Shortcut.allowed ||
+            candidateScope == .global && (!candidate.connected || !Shortcut.allowed)) {
+            connectCandidate()
+        }
         guard !testing, !capturingKey, settings.shortcutEnabled, holdingModifier, !shortcut.inGesture else { return }
         if scope == .global && (!shortcut.connected || !Shortcut.allowed) ||
             scope == .local && Shortcut.allowed || scope == .off {
@@ -246,6 +266,19 @@ enum BadgeMessage: Equatable {
         page = .dictate
     }
 
+    private func recordTrial(scope: ShortcutScope, outside: Bool) {
+        guard tryingShortcut || page == .shortcutGuide else { return }
+        trial.record(scope: scope, outside: outside)
+        if trial.passed && !(page == .shortcutGuide && requiresKeyChange) { verifiedShortcut = true }
+        play(tapCount.isMultiple(of: 2) ? .up : .down)
+        let external = outside && scope == .global
+        if page != .shortcutGuide, !testing, insertionAllowed, settings.output.inserts, external {
+            // Only the separate, explicit cursor test reads field metadata.
+            cursorTest = InsertionTarget.current(allowPaste: settings.pasteFallback) != nil
+        }
+        display(!external ? .localKey : (trial.passed ? .keyPassed : .keyOne))
+    }
+
     func showShortcutGuide() {
         guard idle, !capturingKey else { return }
         if page != .shortcutGuide {
@@ -253,7 +286,40 @@ enum BadgeMessage: Equatable {
             page = .shortcutGuide
         }
         refreshAccess()
-        if !testing { listenerUnavailable = scope == .local && Shortcut.allowed }
+        if requiresKeyChange && candidateScope == .off { connectCandidate() }
+        if !testing { listenerUnavailable = guideScope == .local && Shortcut.allowed }
+    }
+
+    // Keep a working combination registered throughout the mic-off test.
+    // Only listen for modifier changes. No preferences are changed here.
+    private func connectCandidate() {
+        guard page == .shortcutGuide, requiresKeyChange, !candidate.inGesture else { return }
+        let key = holdingModifier ? Shortcut.chord(for: settings) : Shortcut.rightOption
+        candidate.action = { [weak self] in
+            guard let self, self.page == .shortcutGuide, self.requiresKeyChange else { return }
+            self.recordTrial(scope: self.candidateScope, outside: !NSApp.isActive)
+        }
+        do { try candidate.register(key, inAppOnly: testing) }
+        catch { self.error = error.localizedDescription }
+        if candidateScope != candidate.scope { trial = ShortcutTrial() }
+        candidateScope = candidate.scope
+        if !testing { listenerUnavailable = candidateScope == .local && Shortcut.allowed }
+    }
+
+    func finishShortcutGuide() {
+        guard page == .shortcutGuide, guideScope == .global, trial.passed else { return }
+        if requiresKeyChange {
+            var next = settings
+            if !holdingModifier {
+                next.customShortcut = Shortcut.rightOption
+                next.useCustomShortcut = true
+            }
+            next.shortcutEnabled = true
+            save(next, requireGlobal: true)
+            guard scope == .global, holdingModifier else { return }
+            verifiedShortcut = true
+        }
+        if setupReady { finishSetup() } else { page = .setup }
     }
 
     // During macOS Quit & Reopen, resume the mic-off test once. Save only
@@ -261,16 +327,13 @@ enum BadgeMessage: Equatable {
     func consumeShortcutResume(now: Date = Date()) -> Bool {
         guard let sent = try? store.load(Date.self, resumeFile) else { return false }
         try? store.fm.removeItem(at: store.file(resumeFile))
-        return (0...300).contains(now.timeIntervalSince(sent)) && holdingModifier && settings.shortcutEnabled
+        return (0...300).contains(now.timeIntervalSince(sent))
     }
 
     func allowModifier() {
         guard idle, !capturingKey else { return }
         showShortcutGuide()
-        if requiresKeyChange {
-            if holdingModifier { enableShortcut() } else { useRightOption() }
-        }
-        guard scope == .local, holdingModifier else { return }
+        guard guideScope == .local else { return }
         if requestedListening { openInputSettings(); return }
         requestedListening = true
         try? store.save(Date(), resumeFile)
@@ -281,7 +344,7 @@ enum BadgeMessage: Equatable {
     }
 
     func openInputSettings() {
-        guard !testing, page == .shortcutGuide, scope == .local else { return }
+        guard !testing, page == .shortcutGuide, guideScope == .local else { return }
         try? store.save(Date(), resumeFile)
         if !InputMonitoring.openSettings(open: { NSWorkspace.shared.open($0) }) {
             error = "Open System Settings → Privacy & Security → Input Monitoring."
@@ -296,8 +359,11 @@ enum BadgeMessage: Equatable {
     func checkListener() {
         guard page == .shortcutGuide else { return }
         refreshAccess()
-        if scope == .local && !shortcut.inGesture { refreshShortcut() }
-        if !testing { listenerUnavailable = scope == .local && Shortcut.allowed }
+        if guideScope != .global {
+            if requiresKeyChange { connectCandidate() }
+            else if !shortcut.inGesture { refreshShortcut() }
+        }
+        if !testing { listenerUnavailable = guideScope == .local && Shortcut.allowed }
     }
 
     func refreshShortcut() {
@@ -323,12 +389,17 @@ enum BadgeMessage: Equatable {
         save(next)
     }
 
-    private func save(_ next: Settings) {
+    private func save(_ next: Settings, requireGlobal: Bool = false) {
         let changed = settings.shortcutEnabled != next.shortcutEnabled || Shortcut.chord(for: settings) != Shortcut.chord(for: next)
         let register = changed && !capturingKey
         if changed { setTryMode(false); verifiedShortcut = false }
         if register && next.shortcutEnabled {
-            do { try shortcut.register(Shortcut.chord(for: next), inAppOnly: testing) }
+            do {
+                try shortcut.register(Shortcut.chord(for: next), inAppOnly: testing)
+                guard !requireGlobal || shortcut.scope == .global else {
+                    throw Problem("The connection changed. Your previous shortcut is still selected.")
+                }
+            }
             catch {
                 self.error = error.localizedDescription
                 applyShortcut()
@@ -391,6 +462,7 @@ enum BadgeMessage: Equatable {
 
     func useRightOption() {
         guard idle else { return }
+        if scope == .global && !holdingModifier { showShortcutGuide(); return }
         var next = settings
         next.customShortcut = Shortcut.rightOption
         next.useCustomShortcut = true
@@ -754,6 +826,7 @@ enum BadgeMessage: Equatable {
                 if reviewRequired || settings.output == .review { display(.review) }
                 else if settings.output.copies && lastCopySucceeded { display(.copied) }
                 else if settings.output.copies { display(.attention) }
+                else if settings.output.inserts && !insertionAllowed { display(.access) }
                 else { display(.copy) }
             } else { page = .dictate }
         }
@@ -772,13 +845,13 @@ enum BadgeMessage: Equatable {
         messageTimer?.cancel()
         badgeMessage = message
         messageTimer = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(message == .copied ? 2 : 7)) } catch { return }
+            do { try await Task.sleep(for: .seconds(message.isTrial || message == .copied ? 2 : 7)) } catch { return }
             self?.dismissMessage()
         }
     }
 
     func badgeCopy() {
-        guard idle, badgeMessage == .copy, let last else { return }
+        guard idle, badgeMessage == .copy || badgeMessage == .access, let last else { return }
         copy(last)
         display(recovery == nil ? .copied : .attention)
         onChange?()
@@ -786,8 +859,9 @@ enum BadgeMessage: Equatable {
 
     func badgeReview() {
         guard idle, badgeMessage != nil else { return }
+        let setup = badgeMessage == .access
         dismissMessage()
-        page = .dictate
+        page = setup ? .setup : .dictate
         showWindow?()
     }
 
@@ -855,6 +929,40 @@ enum BadgeMessage: Equatable {
 }
 
 extension Controller {
+    // Simulate an existing global combo. This must never register a real key.
+    func testCombinationAndModifier() throws {
+        guard testing, idle, shortcut.scope == .off else { throw Problem("Use an isolated session.") }
+        let previous = settings
+        defer {
+            page = .dictate
+            settings = previous
+            scope = .off
+            error = ""
+        }
+        settings.shortcutEnabled = true
+        settings.customShortcut = KeyChord(code: 12, modifiers: 512, label: "⇧ Q")
+        settings.useCustomShortcut = true
+        scope = .global
+        useRightOption()
+        guard page == .shortcutGuide, candidateScope == .local, chord == "⇧ Q" else {
+            throw Problem("Working shortcut was replaced before verification.")
+        }
+        shortcut.action?()
+        guard tapCount == 0, badgeMessage == .otherKey, idle else { throw Problem("Wrong shortcut counted.") }
+        candidateScope = .global
+        recordTrial(scope: .global, outside: true)
+        guard badgeMessage == .keyOne, !trial.passed else { throw Problem("First tap verification failed.") }
+        recordTrial(scope: .global, outside: true)
+        guard badgeMessage == .keyPassed, trial.passed, chord == "⇧ Q", idle else {
+            throw Problem("Second tap replaced a shortcut without confirmation.")
+        }
+        page = .setup
+        guard candidateScope == .off, !trial.passed, badgeMessage == nil, chord == "⇧ Q" else {
+            throw Problem("Failed to leave the test cleanly.")
+        }
+        print("PASS · simulated working Shift-Q preserved during Right Option test, wrong key ignored, two-tap feedback")
+    }
+
     // Render all guide states using only the ephemeral self-test controller.
     // This never binds keys, contacts a provider or starts an input device.
     func renderFixture(_ state: String) {
@@ -864,6 +972,7 @@ extension Controller {
         editing = false
         testAccess(mic: .authorized, insertion: true)
         settings = Settings()
+        accessRequested = false
         settings.customShortcut = Shortcut.rightOption
         settings.useCustomShortcut = true
         settings.shortcutEnabled = true
@@ -909,8 +1018,18 @@ extension Controller {
                 precondition(!result && recovery != nil)
                 precondition((board.string(forType: .string) == demo.text) == (state == "Copied"))
             }
+        case "ComboSetup", "ComboGuide", "ComboPassed", "ComboWaiting":
+            settings.customShortcut = KeyChord(code: 12, modifiers: 512, label: "⇧ Q")
+            testAccess(mic: .authorized, insertion: state == "ComboPassed")
+            page = state == "ComboSetup" ? .setup : .shortcutGuide
+            if state == "ComboWaiting" { settings.output = .review; requestedListening = true }
+            if state != "ComboSetup" { candidateScope = state == "ComboPassed" ? .global : .local }
+            if state == "ComboPassed" {
+                for _ in 0..<2 { trial.record(scope: .global, outside: true) }
+            }
         case "Guide", "GuideOff", "GuideWaiting", "GuideRetry", "GuideTest", "GuideSuccess":
             page = .shortcutGuide
+            settings.output = .review
             if state == "GuideOff" {
                 scope = .off
                 settings = Settings()
@@ -1038,6 +1157,15 @@ extension Controller {
         try await Task.sleep(for: .milliseconds(500))
         guard board.string(forType: .string) == "Keep this" else { throw Problem("Paste left the wrong clipboard.") }
         let before = editor.string
+        testAccess(mic: .authorized, insertion: false)
+        try await runTake(moved: true)
+        guard !activated, badgeMessage == .access, editor.string == before,
+              board.string(forType: .string) == "Keep this" else { throw Problem("Missing access did not offer manual recovery.") }
+        badgeCopy()
+        guard board.string(forType: .string) == last.text, badgeMessage == .copied else {
+            throw Problem("Explicit Copy failed while waiting for access.")
+        }
+        testAccess(mic: .authorized, insertion: true)
         try await runTake(moved: true)
         guard !activated, editor.string == before, badgeMessage == .copy else { throw Problem("Lost focus opened a window or inserted text.") }
         badgeCopy()

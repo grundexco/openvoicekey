@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.1 · Mac preview (unreleased)
+
+- Check Accessibility first for cursor insertion and reuse that grant for Right Option. Offer a second, modifier-only AppKit listener if a trusted session tap cannot connect.
+- Test Right Option in another app before replacing a working shortcut combination. Show the result in the indicator and end test mode when leaving the page.
+- Keep the output choice separate from permission setup. Offer Copy and Setup when macOS blocks insertion.
+- Add a read-only permission check and optional signing with an existing developer identity.
+
 ## 0.6.0 · Mac preview (unreleased)
 
 - Start new installations with Insert at cursor. Offer Accessibility first and reuse existing access for modifier shortcuts.

@@ -133,6 +133,7 @@ final class Shortcut {
     private static let choices = [(kVK_Space, controlKey | optionKey), (kVK_Space, controlKey | shiftKey),
                            (kVK_Return, cmdKey | shiftKey), (kVK_ANSI_D, controlKey | optionKey)]
     private var localMonitor: Any?
+    private var globalMonitor: Any?
     private var eventTap: CFMachPort?
     private var eventSource: CFRunLoopSource?
     private(set) var scope = ShortcutScope.off
@@ -206,7 +207,7 @@ final class Shortcut {
 
     var connected: Bool {
         guard scope == .global && listeningFor != nil else { return scope != .off }
-        guard let port = eventTap else { return false }
+        guard let port = eventTap else { return globalMonitor != nil && localMonitor != nil && AXIsProcessTrusted() }
         return CFMachPortIsValid(port) && CGEvent.tapIsEnabled(tap: port)
     }
 
@@ -261,6 +262,17 @@ final class Shortcut {
         }
         guard localMonitor != nil else { throw Problem("Couldn’t listen for modifier taps. Try another shortcut.") }
         scope = .local
+        // If an authorised session tap failed to attach, AppKit can still
+        // observe modifier changes outside our app. Its global monitor never
+        // delivers our own events, so keep the local half in this case.
+        if !inAppOnly && AXIsProcessTrusted() {
+            globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+                guard let self else { return }
+                let key = self.tap.receive(event)
+                self.deliverModifier(key)
+            }
+            if globalMonitor != nil { scope = .global }
+        }
     }
 
     private func removeTap() {
@@ -311,6 +323,8 @@ final class Shortcut {
     }
 
     func disable() {
+        if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
+        globalMonitor = nil
         if let localMonitor { NSEvent.removeMonitor(localMonitor) }
         removeTap()
         localMonitor = nil

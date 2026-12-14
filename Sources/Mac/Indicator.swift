@@ -151,15 +151,22 @@ struct RecordingBadge: View {
                     .lineLimit(1).minimumScaleFactor(0.85).accessibilityLabel("Press Escape again to cancel dictation")
                 Spacer(minLength: 0)
                 close("Discard dictation") { app.cancel() }
+            } else if let message = display.message, message.isTrial {
+                Image(systemName: message == .keyPassed ? "checkmark.circle.fill" : "keyboard")
+                    .foregroundStyle(OVKTheme.amber)
+                Text(message.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                Spacer(minLength: 0)
+                close("Dismiss test status") { app.dismissMessage() }
             } else if let message = display.message {
                 Image(systemName: message == .copied ? "checkmark.circle.fill" : (message == .failed ? "exclamationmark.circle" : "doc.text"))
                     .foregroundStyle(OVKTheme.amber)
                 Text(message.title).font(.system(size: 12, weight: .medium)).lineLimit(1)
                 Spacer(minLength: 0)
-                if message == .copy {
+                if message == .copy || message == .access {
                     Button("Copy") { app.badgeCopy() }.foregroundStyle(OVKTheme.ivory)
-                } else if message != .copied {
-                    Button("View") { app.badgeReview() }.foregroundStyle(OVKTheme.ivory)
+                }
+                if message != .copied && message != .copy {
+                    Button(message == .access ? "Setup" : "View") { app.badgeReview() }.foregroundStyle(OVKTheme.ivory)
                 }
                 close("Dismiss") { app.dismissMessage() }
             } else {

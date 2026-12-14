@@ -16,7 +16,7 @@ offline with Whisper or bring your own OpenAI or Google API key.
 ## Get started
 
 The Mac preview requires macOS 14 or later on Apple silicon.
-The download above is 0.4.0. The screenshots show the 0.6.0 development build.
+The download above is 0.4.0. The screenshots show the 0.6.1 development build.
 The ZIP is ad hoc signed and has no Apple notarization. macOS may prevent a
 downloaded build from opening. You can also build it locally with the steps below.
 
@@ -27,12 +27,14 @@ The app checks again when you return from System Settings.
 
 1. To type into other apps, click **Allow Accessibility…** and enable
    OpenVoiceKey in **Privacy & Security → Accessibility**. If it is missing,
-   drag the icon from the setup card into the list. Choose **Review here
-   instead** if you only want to review and copy.
+   drag the icon from the setup card into the list. If the switch is already
+   on but Setup still reports no access, remove the older entry with **−**
+   and add the running copy. **Output options** lets you choose review only.
 2. Choose **Allow microphone** and download a model. Base English runs locally.
    For other languages, open **Models** and choose a multilingual option.
 3. Choose **Shortcut & output** to select a preset or record a key. Try
-   **Use Right Option**. If it still says **This window only**, follow the
+   **Try Right Option…** if a combination is already active or **Use Right
+   Option** otherwise. If it still says **This window only**, follow the
    [shortcut setup](#use-right-option-in-other-apps) steps.
 4. In **Setup**, click **Test key**. Tap twice. With direct insertion selected
    and a global shortcut active, try this in an empty TextEdit field. Return to
@@ -77,17 +79,21 @@ If registration fails, OpenVoiceKey tries to restore your previous shortcut.
 
 ### Use Right Option in other apps
 
-1. Open **OpenVoiceKey → Set Up Input Monitoring…** and choose **Allow in
-   other apps…**. If you have a different shortcut, the button offers to
-   switch to Right Option. With existing access you can go straight to the test.
+1. If you want automatic insertion, open **Setup → Allow Accessibility…**
+   first. That access can also enable modifier keys. If a combination already
+   works, select **Try Right Option…** in Setup. OpenVoiceKey keeps your
+   current key until you pass the test and choose **Use Right Option**.
+   For review or clipboard output, **OpenVoiceKey → Set Up Input Monitoring…**
+   offers **Allow in other apps…** when listening access is missing.
 2. In [Input Monitoring](https://support.apple.com/guide/mac-help/mchl4cedafb6/mac),
    turn on **OpenVoiceKey**. If you don’t see a prompt, click **Open Input
    Monitoring**. If the app is missing, drag its icon from the setup card into
    the list or choose **Show in Finder** to locate the running copy.
 3. Choose **Quit & Reopen** if macOS asks. The guide resumes once if the
    app restarts within five minutes of the request. Leave the guide open,
-   switch to Finder and tap Right Option twice. Come back and click **Finish**.
-   The microphone stays off throughout the test.
+   switch to Finder and tap Right Option twice. The indicator confirms both
+   taps with the microphone off. Return and click **Use Right Option** or
+   **Finish**. Leave the test before starting a real dictation.
 
 ![Shortcut setup with an example permission request](docs/shortcut-setup.png)
 
@@ -243,6 +249,14 @@ bash Scripts/test.sh
 bash Scripts/build.sh
 open dist/OpenVoiceKey.app
 ```
+
+For repeated development builds, set `OPENVOICEKEY_SIGN_IDENTITY` to your
+existing Apple Development signing identity before building. Otherwise the
+build uses ad hoc signing and macOS may treat each new binary as a different
+app. See [Apple’s explanation of code identity](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/).
+The bundled executable accepts `--check-access` to print the process’s
+Accessibility, listening and posting preflight status and exit. This mode
+does not prompt, record or load the user profile.
 
 The build downloads the pinned [whisper.cpp](https://github.com/ggml-org/whisper.cpp)
 source, verifies its checksum, and links it into the Swift app. Models are separate.

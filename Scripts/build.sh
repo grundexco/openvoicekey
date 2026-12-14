@@ -16,6 +16,8 @@ mv "$app/Contents/MacOS/.OpenVoiceKey.new" "$app/Contents/MacOS/OpenVoiceKey"
 cp Resources/models.json LICENSE .build/whisper-LICENSE.txt "$resources/"
 sed "s/>VERSION</>$version</" Resources/Info.plist > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
-codesign --force --sign - "$app"
+# Set this only for a deliberately selected, existing signing identity.
+# Ad hoc signing is tied to a single binary and may lose privacy grants.
+codesign --force --sign "${OPENVOICEKEY_SIGN_IDENTITY:--}" "$app"
 codesign --verify --strict --verbose "$app"
 echo "Built $app · $version"

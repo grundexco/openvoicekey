@@ -81,5 +81,13 @@ API keys, private dictations or screenshots of unrelated work in reports.
     paste, and that no direct write is duplicated. Disable the ⌘V fallback
     and check that the indicator offers Copy when direct insertion fails.
 
+22. Start with a working shortcut combination and try Right Option. Confirm
+    the combination cannot pass the modifier test. Go back and verify the
+    original combo still works. Repeat with two external Right Option taps
+    and confirm that the key changes only after clicking Use Right Option.
+23. Rebuild without signing credentials. If the switch shows an older grant,
+    compare the running build’s access with Setup and re-add the current copy.
+    Check that navigating away from a mic-off test restores normal dictation.
+
 Run the package script before tagging a release. Verify the archive, checksum,
 version, bundled license and privacy defaults. Document which tests actually ran.

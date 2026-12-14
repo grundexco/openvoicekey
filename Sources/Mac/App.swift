@@ -14,6 +14,13 @@ import SwiftUI
     private var isSelfTest = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if CommandLine.arguments.contains("--check-access") {
+            // Report only the running bundle’s own preflight. No file, event
+            // monitor, permission prompt or user profile is opened in this mode.
+            print("Accessibility:", AXIsProcessTrusted(), "Listen:", CGPreflightListenEventAccess(),
+                  "Modifier allowed:", Shortcut.allowed, "Post:", CGPreflightPostEventAccess())
+            exit(0)
+        }
         let testing = CommandLine.arguments.contains("--self-test")
         isSelfTest = testing
         do {
@@ -62,7 +69,7 @@ import SwiftUI
             permissionTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
                 Task { @MainActor in
                     guard let self else { return }
-                    if self.app.page == .setup && self.window.isVisible { self.app.refreshAccess() }
+                    if (self.app.page == .setup || self.app.page == .shortcutGuide) && self.window.isVisible { self.app.refreshAccess() }
                     else { self.app.repairShortcutIfNeeded() }
                 }
             }
@@ -462,8 +469,11 @@ import SwiftUI
         guard app.tapCount == 2, app.idle, !app.verifiedShortcut else { throw Problem("Local taps must not verify other apps.") }
         try await capture("SetupTest")
         app.page = .settings
+        guard !app.tryingShortcut, app.badgeMessage == nil else { throw Problem("Test mode leaked into another page.") }
+        app.setTryMode(true)
         try await capture("ShortcutTest")
         app.page = .dictate
+        app.setTryMode(true)
         try await capture("KeyTest")
         app.setTryMode(false)
         app.showShortcutGuide()
@@ -498,11 +508,18 @@ import SwiftUI
         app.showShortcutGuide()
         guard app.requiresKeyChange, app.scope == .off else { throw Problem("Guide changed shortcut before consent.") }
         app.allowModifier()
-        guard app.scope == .local, app.chord == "Right Option", app.requestedListening else {
-            throw Problem("Guided Right Option activation failed.")
-        }
+        guard app.scope == .off, app.guideScope == .local, app.requestedListening,
+              app.chord == Shortcut.labels[0] else { throw Problem("Unverified key replaced a preset.") }
+        NSApp.sendEvent(try option(61, true))
+        NSApp.sendEvent(try option(61, false))
+        app.finishShortcutGuide()
+        guard app.tapCount == 1, app.trial.external == 0, app.scope == .off, app.badgeMessage == .localKey,
+              app.page == .shortcutGuide, app.idle else { throw Problem("Local tap passed the external test.") }
         app.page = .dictate
-        guard !app.consumeShortcutResume() else { throw Problem("Cancelled setup resumed.") }
+        guard !app.consumeShortcutResume(), app.candidateScope == .off, app.badgeMessage == nil else {
+            throw Problem("Cancelled setup resumed or left a second listener.")
+        }
+        try app.testCombinationAndModifier()
         app.update(\.shortcutEnabled, false)
         print("PASS · regular Dock app, menu bar icon, Right Option capture and local event dispatch")
         let sample = NSImage(size: NSSize(width: 620, height: 110))
@@ -546,7 +563,8 @@ import SwiftUI
             let states = ["Ready", "Listening", "ConfirmCancel", "Transcribing", "Review", "Fallback", "Test", "Setup",
                           "Models", "Cloud", "History", "Starting", "Incomplete", "Copied", "Download",
                           "Editing", "EditFailed", "Dictionary", "Prompts", "Shortcut", "Indicator", "Sounds", "Privacy",
-                          "Guide", "GuideOff", "GuideWaiting", "GuideRetry", "GuideTest", "GuideSuccess", "EnableInsertion"]
+                          "Guide", "GuideOff", "GuideWaiting", "GuideRetry", "GuideTest", "GuideSuccess", "EnableInsertion",
+                          "ComboSetup", "ComboGuide", "ComboPassed", "ComboWaiting"]
             for dark in [true, false] {
                 window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                 for compact in [false, true] {
