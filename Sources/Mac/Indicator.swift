@@ -93,6 +93,7 @@ extension NSScreen {
     @Published var options = IndicatorOptions()
     @Published var layout = IndicatorLayout(frame: CGRect(x: 0, y: 0, width: 220, height: 38), overlap: 0)
     @Published var preview = false
+    @Published var practice = false
     @Published var phase = Phase.idle
     @Published var status = ""
     @Published var elapsed = "0:00"
@@ -101,7 +102,13 @@ extension NSScreen {
     @Published var confirmingCancel = false
     func update(_ app: Controller) {
         guard !app.idle || app.previewing || app.badgeMessage != nil else { return }
-        if options != app.settings.badge { options = app.settings.badge }
+        practice = app.practice == .recording
+        var next = app.settings.badge
+        if practice || app.badgeMessage?.isTrial == true || app.badgeMessage?.isSample == true {
+            next.position = .notch
+            next.alignment = .center
+        }
+        if options != next { options = next }
         if app.phase == .starting || (app.phase == .listening && phase != .listening) {
             trace = Array(repeating: 0, count: 13)
         }
@@ -192,11 +199,29 @@ struct RecordingBadge: View {
                 Spacer(minLength: 0)
                 if display.phase == .listening { stopControl }
             } else if let message = display.message, message.isTrial {
-                Image(systemName: message == .keyPassed ? "checkmark.circle.fill" : "keyboard")
-                    .foregroundStyle(OVKTheme.amber)
-                Text(message.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                let success = message == .keyPassed
+                Image(systemName: success ? "checkmark.circle.fill" : (message == .sampleArmed ? "mic" : "keyboard"))
+                    .font(.system(size: 15, weight: .semibold)).foregroundStyle(success ? Color.mint : OVKTheme.amber)
+                    .accessibilityHidden(true)
+                Text(message.title).font(.system(size: 12, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                    .accessibilityAddTraits(.isStaticText)
+            } else if let message = display.message, message.isSample {
+                Image(systemName: message == .sampleReady ? "checkmark.circle.fill" : "exclamationmark.circle")
+                    .foregroundStyle(message == .sampleReady ? Color.mint : OVKTheme.amber)
+                Text(message.title).font(.system(size: 12, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
                 Spacer(minLength: 0)
-                close("Dismiss test status") { app.dismissMessage() }
+                Button("View") { app.badgeReview() }.foregroundStyle(OVKTheme.amber)
+            } else if display.practice {
+                Text("Test").font(.system(size: 12, weight: .bold)).foregroundStyle(OVKTheme.amber)
+                if display.phase == .listening {
+                    liveLevels.frame(maxWidth: 70)
+                    Text(display.elapsed).font(.caption.monospacedDigit())
+                    Spacer(minLength: 0)
+                    stopControl
+                } else {
+                    ProgressView().controlSize(.mini)
+                    Text(display.status).lineLimit(1).minimumScaleFactor(0.8)
+                }
             } else if let message = display.message {
                 if message != .access || !isNotch {
                     Image(systemName: message == .copied ? "checkmark.circle.fill" : (message == .failed ? "exclamationmark.circle" : "doc.text"))

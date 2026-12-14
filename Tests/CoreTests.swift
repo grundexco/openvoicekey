@@ -38,6 +38,22 @@ import Foundation
         }
         let data = try Data(contentsOf: URL(fileURLWithPath: "Resources/models.json"))
         let catalog = try Catalog.parse(data)
+        let choices = catalog.byDownloadSize
+        precondition(choices.map(\.bytes) == choices.map(\.bytes).sorted())
+        precondition(choices.filter(\.recommended).map(\.id) == ["base.en"])
+        precondition(choices.allSatisfy { !$0.guide.isEmpty })
+        let upcoming = SpeechModel(id: "future", title: "Future", detail: "New description", bytes: 12, sha256: "a")
+        precondition(upcoming.guide == upcoming.detail && !upcoming.recommended)
+        let originalSettings = try JSONEncoder().encode(Settings())
+        var windowSettings = try JSONDecoder().decode(Settings.self, from: originalSettings)
+        precondition(windowSettings.onClose == .menuBar)
+        for choice in WindowCloseAction.allCases {
+            windowSettings.onClose = choice
+            let restored = try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(windowSettings))
+            precondition(restored.onClose == choice && !choice.hideDock(iconVisible: false))
+            precondition(choice.hideDock(iconVisible: true) == (choice == .menuBar))
+        }
+        print("PASS · size order, English recommendation, future model details, window preferences and hidden menu fallback")
         precondition(catalog.models.contains(where: { $0.id == Settings().localID }))
         let malicious = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "base.en", with: "../escape")
         precondition((try? Catalog.parse(Data(malicious.utf8))) == nil)
@@ -130,11 +146,13 @@ import Foundation
                         precondition(badge.overlap == 0 && panel.maxY <= 1291)
                     }
                     if position == .notch {
-                        precondition(badge.controls.height == (style == .minimal && !message ? 30 : 38))
+                        precondition(badge.controls.height == (style == .minimal && !message ? 34 : 38))
                         precondition(panel.minY + badge.controls.height == 1291)
                     }
                     let flat = layout(nil, message)
                     precondition(flat.overlap == 0 && flat.frame.maxY <= 1291)
+                    precondition(flat.controls.height == badge.controls.height)
+                    if position != .notch { precondition(flat.controls.height == 46) }
                 }
             }
         }
@@ -142,7 +160,7 @@ import Foundation
         for alignment in [NotchAlignment.left, .right] {
             options.alignment = alignment
             let side = layout(housing)
-            precondition(side.overlap == 0 && side.frame.maxY == 1291 && side.frame.size == CGSize(width: 152, height: 30))
+            precondition(side.overlap == 0 && side.frame.maxY == 1291 && side.frame.size == CGSize(width: 152, height: 34))
             precondition(alignment == .left ? side.frame.maxX == 908 : side.frame.minX == 1148)
             let note = layout(housing, true)
             precondition(note.frame.width == 220 && note.frame.maxY == 1291)

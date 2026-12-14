@@ -89,7 +89,9 @@ struct IndicatorOptions: Codable, Equatable {
             return rect
         }
         let center = housing?.midX ?? screenCenter ?? visible.midX
-        let height: CGFloat = compact ? 30 : 38
+        // Compact leaves 7 pt above and below the 20 pt Stop circle.
+        // Grow below the camera only, keeping the original width and hit area.
+        let height: CGFloat = compact ? 34 : 38
         let width = housing?.width ?? 220
         let sideWidth: CGFloat = message ? 220 : (compact ? 152 : 192)
         let offset = (width + sideWidth) / 2 + 10

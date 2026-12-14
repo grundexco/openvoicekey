@@ -16,7 +16,7 @@ offline with Whisper or bring your own OpenAI or Google API key.
 ## Get started
 
 The Mac preview requires macOS 14 or later on Apple silicon.
-The download above is 0.4.0. This checkout and its synthetic screenshots are 0.12.0 (build 19), a local rehearsal for 1.0. See [known limitations and recovery](docs/RELEASE.md).
+The download above is 0.4.0. This checkout and its synthetic screenshots are 0.13.0 (build 20), a local rehearsal for 1.0. See [known limitations and recovery](docs/RELEASE.md).
 The ZIP is ad hoc signed and has no Apple notarization. macOS may prevent a
 downloaded build from opening. You can also build it locally with the steps below.
 
@@ -39,9 +39,29 @@ Settings.
 4. Set your **Hotkey** and enable it. **Toggle** starts and stops with two
    separate taps. **Hold** records until you release the key. If the key
    only works inside the window, follow the [shortcut guide](#use-right-option-in-other-apps).
-5. Select **Test hotkey** and try an empty TextEdit field. The optional test
-   checks the key and cursor with the microphone off. It never inserts text.
-   Choose **Go to Dictate**, then test a real take in a disposable document.
+5. Pick what happens when you close the window. Choose **Test hotkey**
+   to see a short banner below the camera without recording, or **Try
+   dictation** for an optional local microphone test. Select **Continue**
+   when you’re ready. You can return through **Settings → Setup**.
+
+![Compare free local models in Setup](docs/model-guide.png)
+
+### Try a short dictation
+
+Choose **Try dictation** with an installed local model. Tap the hotkey,
+speak when **Test** appears, and tap again. In Hold mode, hold the key
+until you finish. You can also click **Start test**. The sample stays in
+Setup and clears when you leave. The test expires after a minute if you
+don’t start. Each recording stops after 20 seconds.
+
+![Local practice with an optional voice test](docs/voice-test.png)
+
+To try a second app, enable **Also try typing in another app** for that
+take. Click in a disposable text box and use the hotkey there. Check the
+result before clicking **Yes** in Setup. A missing or changed target
+leaves the transcript available for review. Paste can use the Mac
+clipboard temporarily, and clipboard managers can retain the sample.
+The test skips prompt editing, history and automatic copies.
 
 A working hotkey and permission to type are separate. An ad hoc build can
 need permission again after an update. Check the running copy in System
@@ -56,10 +76,11 @@ opens History. Previews appear when the menu opens. Turn them off in
 With History Off only the latest in-memory result is available.
 
 Choose **Settings → Indicator → Menu bar icon** to switch between Waveform,
-Microphone, Key and Speech. The red close button or **⌘W** hides the
-window and Dock icon when the menu item is visible. The global shortcut
-stays active. Choose **Show OpenVoiceKey** to bring the window back or
-**Quit OpenVoiceKey** to exit.
+Microphone, Key and Speech. Under **Settings → General → On window close**,
+choose **Menu bar** to hide the Dock icon when the status item is visible,
+**Keep in Dock** to leave the app there, or **Quit app** to exit after
+you finish the current take or download. The red button and **⌘W** use
+this choice. **⌘Q** always quits.
 
 If the icon is missing, check **Settings → Indicator → Restore icon**. On macOS 26,
 check **System Settings → Menu Bar → Allow in the Menu Bar** for OpenVoiceKey.
@@ -147,8 +168,8 @@ On displays without a camera cutout, the panel opens from the menu bar.
 
 ![Notch recording indicator during a simulated take](docs/notch.png)
 
-Waveform shows recent levels. Compact shortens the panel and the waveform
-while keeping the timer and Stop button. Level meter shows the current
+Waveform shows recent levels. Compact uses a shorter, 34-point row with
+the same timer and Stop button. Level meter shows the current
 amplitude as a row of rising bars. Floating indicators use Liquid Glass on macOS 26. To reposition
 one, choose **Custom** and drag it during preview. The indicator stays
 fixed during recording and respects Reduce Motion and Reduce Transparency.
@@ -267,14 +288,19 @@ dictations before using them.
 
 ![On-device model manager](docs/models.png)
 
-| Choice | Where recognition runs | Setup |
+Start with **Base** for English or **Small** for several languages.
+Compare local models in Setup or click the model in **Settings → General**.
+The list is ordered by download size. Actual speed and accuracy depend on
+your Mac, language, and audio.
+
+| Choice | Good for | Download or account |
 | --- | --- | --- |
-| Whisper Base English | Mac | 148 MB |
-| Whisper Tiny | Mac | 78 MB, multilingual |
-| Whisper Small | Mac | 191 MB, multilingual, quantized |
-| Whisper Turbo | Mac | 575 MB, multilingual, quantized |
-| [OpenAI](https://developers.openai.com/api/docs/guides/speech-to-text/) | Cloud | Own key for `gpt-transcribe` |
-| [Google](https://ai.google.dev/gemini-api/docs/speech-to-text) | Cloud | Own key for `gemini-transcribe-1` |
+| Tiny | Quick multilingual notes | 78 MB |
+| Base English | Everyday English, balanced speed and accuracy | 148 MB |
+| Small | Multilingual dictation with more detail than Tiny | 191 MB |
+| Turbo | Detailed multilingual speech on a Mac with more memory | 575 MB |
+| [OpenAI](https://developers.openai.com/api/docs/guides/speech-to-text/) | Cloud recognition | Own key for `gpt-transcribe` |
+| [Google](https://ai.google.dev/gemini-api/docs/speech-to-text) | Cloud recognition | Own key for `gemini-transcribe-1` |
 
 Cloud connectors are experimental. Automated tests use fixture responses only.
 Live service availability, authentication and costs require separate verification.

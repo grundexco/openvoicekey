@@ -95,6 +95,11 @@ struct Settings: Codable {
     var retention = 7
     var setupCompleted: Bool?
     var setupVersion: String?
+    private var closing: WindowCloseAction?
+    var onClose: WindowCloseAction {
+        get { closing ?? .menuBar }
+        set { closing = newValue == .menuBar ? nil : newValue }
+    }
     var microphoneUID: String?
     private var hidePreviews: Bool?
     var showMenuPreviews: Bool {

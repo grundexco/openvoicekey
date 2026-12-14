@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.13.0 · Build 20 · Unreleased Mac rehearsal
+
+- Give Compact 2 more points of space above and below the controls while keeping the notch width and Stop button size unchanged.
+- Compare offline models by download size and use case in Setup and Models. Keep native menu navigation for input and destination choices.
+- Display a dedicated hotkey test banner at the notch, including when the normal indicator is elsewhere.
+- Practice one local take with optional typing and explicit confirmation. Keep samples out of history, cloud editing, and automatic clipboard output.
+- Choose Menu bar, Keep in Dock or Quit app on window close. Preserve a Dock fallback if the menu item is hidden.
+
 ## 0.12.0 · Build 19 · Unreleased Mac rehearsal
 
 - Require the receiving test app to verify every requested change of window, field, selection or caret. Report movement, focus, refusal and clipboard failures separately.

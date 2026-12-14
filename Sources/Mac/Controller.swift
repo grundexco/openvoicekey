@@ -26,7 +26,9 @@ enum PreferencesPage: String, CaseIterable {
 enum BadgeMessage: Equatable {
     case review, copy, copied, attention, failed
     case localKey, keyOne, keyPassed, otherKey, access
-    var isTrial: Bool { [.localKey, .keyOne, .keyPassed, .otherKey].contains(self) }
+    case tryKey, tryHold, releaseKey, sampleArmed, sampleReady, sampleFailed
+    var isTrial: Bool { [.localKey, .keyOne, .keyPassed, .otherKey, .tryKey, .tryHold, .releaseKey, .sampleArmed].contains(self) }
+    var isSample: Bool { self == .sampleReady || self == .sampleFailed }
     var title: String {
         switch self {
         case .review: return "Review ready"
@@ -34,10 +36,16 @@ enum BadgeMessage: Equatable {
         case .copied: return "Copied · ⌘V"
         case .attention: return "Check result"
         case .failed: return "Dictation failed"
-        case .keyOne: return "Mic off · 1 of 2 taps"
-        case .keyPassed: return "Mic off · Test passed"
-        case .localKey: return "Test in another app"
-        case .otherKey: return "Try the modifier key"
+        case .tryKey: return "Key test · Tap twice"
+        case .tryHold: return "Key test · Hold key"
+        case .releaseKey: return "Key test · Release"
+        case .keyOne: return "Key test · Tap again"
+        case .keyPassed: return "Hotkey test passed"
+        case .localKey: return "Test · Key detected"
+        case .otherKey: return "Test · Try modifier"
+        case .sampleArmed: return "Voice test ready"
+        case .sampleReady: return "Test transcribed"
+        case .sampleFailed: return "Try test again"
         case .access: return "No access"
         }
     }
@@ -69,6 +77,70 @@ enum BadgeMessage: Equatable {
     @Published private(set) var setupStep = SetupStep.microphone
     @Published private(set) var testingHold = false
     private var heldSession: UUID?
+    @Published private(set) var practice: PracticeStep = .off
+    @Published var practiceTyping = false
+    private var practiceTimer: Task<Void, Never>?
+    private var practiceWantsTyping = false
+    var canPracticeTyping: Bool {
+        settings.provider == .local && scope == .global && insertionAllowed && settings.output.inserts
+    }
+    var canPractice: Bool {
+        page == .setup && setupStep == .test && settings.provider == .local && canRecord && busyID == nil
+    }
+
+    // A one-shot exercise. No cloud transport, model editor, dictionary hints
+    // from a selected window, history or second clipboard. External typing
+    // requires a separate opt-in for each attempt and a verified Stop.
+    func armPractice() {
+        guard idle, canPractice else { return }
+        setTryMode(false)
+        endPractice()
+        error = ""
+        notice = ""
+        practice = .armed
+        display(.sampleArmed)
+        practiceTimer = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(60)) } catch { return }
+            guard let self, self.practice == .armed else { return }
+            self.endPractice()
+            self.notice = "Voice test timed out. No recording started."
+        }
+    }
+
+    func endPractice() {
+        practiceTimer?.cancel()
+        practiceTimer = nil
+        if practice == .recording && !idle { cancel(silent: true) }
+        practice = .off
+        practiceTyping = false
+        practiceWantsTyping = false
+        if badgeMessage?.isSample == true || badgeMessage == .sampleArmed { dismissMessage() }
+    }
+
+    func confirmPracticeTyping(_ appeared: Bool) {
+        guard case .result(let text, .requested) = practice else { return }
+        practice = .result(text, appeared ? .confirmed : .missed)
+        dismissMessage()
+    }
+
+    private func completePractice(_ result: String, target: InsertionTarget?, id: UUID) {
+        guard session.token == id, practice == .recording else { return }
+        var delivery: PracticeDelivery = .preview
+        if practiceWantsTyping {
+            delivery = .unavailable
+            if canPracticeTyping, let target, let board = outputBoard,
+               target.insert(result, fallback: settings.pasteFallback, board: board) != .blocked {
+                delivery = .requested
+            }
+        }
+        clearDestination()
+        practiceTyping = false
+        practiceWantsTyping = false
+        practice = .result(result, delivery)
+        _ = session.transition(id, to: .idle)
+        if !testing { feedback.finish(.complete, settings.sound, elapsed: Date().timeIntervalSince(stopped ?? .distantPast)) }
+        display(.sampleReady)
+    }
     var microphoneReady: Bool { micAccess == .authorized && inputs.contains(settings.microphoneUID) }
     var canRecord: Bool { microphoneReady && ready }
     var recordingByHold: Bool { heldSession == session.token }
@@ -91,6 +163,7 @@ enum BadgeMessage: Equatable {
     func beginSetup(_ step: SetupStep = .microphone) {
         guard idle else { return }
         setTryMode(false)
+        endPractice()
         setupStep = step
         page = .setup
         refreshAccess()
@@ -99,6 +172,7 @@ enum BadgeMessage: Equatable {
     func setupNext(_ direction: Int) {
         guard idle, page == .setup, let step = SetupStep(rawValue: setupStep.rawValue + direction) else { return }
         setTryMode(false)
+        endPractice()
         setupStep = step
     }
 
@@ -107,7 +181,7 @@ enum BadgeMessage: Equatable {
     private func receiveHold(_ edge: HoldEdge) {
         guard hold, !capturingKey, !shuttingDown else { return }
         if tryingShortcut {
-            if edge == .began { testingHold = true }
+            if edge == .began { testingHold = true; display(.releaseKey) }
             else {
                 if edge == .ended && testingHold {
                     let outside = !NSApp.isActive
@@ -120,7 +194,7 @@ enum BadgeMessage: Equatable {
         }
         switch edge {
         case .began:
-            guard idle, page != .setup, page != .shortcutGuide else { return }
+            guard idle, page != .shortcutGuide, page != .setup || practice == .armed else { return }
             toggle(fromShortcut: true)
             heldSession = phase == .listening || phase == .starting ? session.token : nil
         case .ended, .interrupted:
@@ -188,6 +262,7 @@ enum BadgeMessage: Equatable {
     }
     @Published var page = Page.dictate {
         didSet {
+            if page != oldValue && oldValue == .setup { endPractice() }
             if page != oldValue && tryingShortcut { setTryMode(false) }
             if idle && page != oldValue && (oldValue == .setup || oldValue == .shortcutGuide) { shortcut.discardGesture() }
             // The permission guide explicitly checks two taps even in Hold.
@@ -270,7 +345,7 @@ enum BadgeMessage: Equatable {
                 self.recordTrial(scope: self.scope, outside: !NSApp.isActive)
             } else if self.escapeIsToggle && !self.idle {
                 self.pressEscape()
-            } else if self.page != .setup { self.toggle(fromShortcut: true) }
+            } else if self.page != .setup || self.practice.active { self.toggle(fromShortcut: true) }
         }
         if !testing {
             hasCloudKey = Secrets.hasKey(saved.provider)
@@ -298,10 +373,12 @@ enum BadgeMessage: Equatable {
         if badgeMessage?.isTrial == true { dismissMessage() }
         shortcut.discardGesture()
         testingHold = false
+        if enabled { endPractice() }
         tryingShortcut = enabled && scope != .off
         trial = ShortcutTrial()
         cursorTest = nil
-        onChange?()
+        if tryingShortcut { display(hold ? .tryHold : .tryKey) }
+        else { onChange?() }
     }
 
     func refreshAccess() {
@@ -500,6 +577,10 @@ enum BadgeMessage: Equatable {
         let changed = settings.shortcutEnabled != next.shortcutEnabled || Shortcut.chord(for: settings) != Shortcut.chord(for: next)
         let register = changed && !capturingKey
         if changed || next.activation != settings.activation { setTryMode(false); verifiedShortcut = false }
+        if changed || next.activation != settings.activation || next.provider != settings.provider ||
+            next.localID != settings.localID || next.output != settings.output || next.microphoneUID != settings.microphoneUID {
+            endPractice()
+        }
         if register && next.shortcutEnabled {
             do {
                 try shortcut.register(Shortcut.chord(for: next), inAppOnly: testing)
@@ -831,7 +912,9 @@ enum BadgeMessage: Equatable {
         case .listening: stop(fromShortcut: fromShortcut)
         case .decoding: break
         case .idle:
-            guard !capturingKey, !tryingShortcut, page != .shortcutGuide, page != .setup else { return }
+            let sample = page == .setup && practice == .armed
+            guard !capturingKey, !tryingShortcut, page != .shortcutGuide, page != .setup || sample else { return }
+            if sample && !canPractice { endPractice(); return }
             if testing && (testInput == nil || settings.provider != .local) { return }
             dismissMessage()
             preview(false)
@@ -843,10 +926,16 @@ enum BadgeMessage: Equatable {
                 showWindow?()
                 return
             }
-            if settings.setupCompleted != true && setupReady { update(\.setupCompleted, true) }
+            if !sample && settings.setupCompleted != true && setupReady { update(\.setupCompleted, true) }
             guard let id = session.begin() else { return }
             listenForEscape(id)
-            oneTimeNames = settings.provider == .local ? spelling.consume() : []
+            if sample {
+                practiceTimer?.cancel()
+                practiceTimer = nil
+                practiceWantsTyping = practiceTyping && canPracticeTyping && fromShortcut
+                practice = .recording
+            }
+            oneTimeNames = !sample && settings.provider == .local ? spelling.consume() : []
             stopped = nil
             measuredRecognition = 0
             play(.down)
@@ -897,7 +986,7 @@ enum BadgeMessage: Equatable {
                                 fail(Problem("Microphone disconnected. Please try again."), id)
                                 break
                             }
-                            if elapsed >= Double(PCM.maxSeconds) { stop(automatic: true); break }
+                            if elapsed >= (sample ? 20 : Double(PCM.maxSeconds)) { stop(automatic: true); break }
                         }
                     }
                 } catch { fail(error, id) }
@@ -933,9 +1022,11 @@ enum BadgeMessage: Equatable {
         if !testing { feedback.afterStop(settings.sound) }
         let externalStop = fromShortcut || (!testing && !NSApp.isActive)
         startedWithShortcut = startedWithShortcut || externalStop
-        clipboardAtStop = settings.output.copies ? outputBoard?.changeCount : nil
+        let sample = practice == .recording
+        clipboardAtStop = !sample && settings.output.copies ? outputBoard?.changeCount : nil
         // Never guess a new destination when the recording limit expires.
-        if !automatic && startedWithShortcut && settings.output.inserts {
+        if !automatic && startedWithShortcut && settings.output.inserts &&
+            (!sample || (practiceWantsTyping && fromShortcut && canPracticeTyping)) {
             if testing {
                 if let field = fixtureTarget {
                     destinationAtStop = StopDestination(pid: 101, front: { 101 }, probe: { .ready(field) })
@@ -956,6 +1047,8 @@ enum BadgeMessage: Equatable {
     private func transcribe(_ samples: [Float], _ id: UUID) async throws {
         try Task.checkCancellation()
         guard session.token == id else { return }
+        let sample = practice == .recording
+        if sample && settings.provider != .local { throw CancellationError() }
         let raw: String
         if settings.provider == .local {
             guard let model = local else { throw Problem("Choose an installed model.") }
@@ -973,7 +1066,7 @@ enum BadgeMessage: Equatable {
         var result = Words.apply(raw, mode: settings.cleanup, dictionary: settings.lexicon)
         guard !result.isEmpty else { throw Problem("No speech detected. Try again closer to the microphone.") }
         var reviewRequired = false
-        if settings.prompt.wantsEditing {
+        if !sample && settings.prompt.wantsEditing {
             editing = true
             onChange?()
             do {
@@ -1000,6 +1093,10 @@ enum BadgeMessage: Equatable {
             guard session.token == id else { return }
         }
         releaseEscape()
+        if sample {
+            completePractice(result, target: destinationAtStop == nil ? nil : resolved, id: id)
+            return
+        }
         let entry = Entry(text: result, model: modelTitle, seconds: Double(samples.count) / Double(PCM.rate))
         last = entry
         recovery = reviewRequired ? ("Editing didn’t finish.", "Review the original transcript. Nothing was inserted or copied.") : nil
@@ -1040,8 +1137,12 @@ enum BadgeMessage: Equatable {
     private func display(_ message: BadgeMessage) {
         messageTimer?.cancel()
         badgeMessage = message
+        // BadgeDisplay belongs to the nonactivating panel, which does not
+        // observe the setup view's published state. Always sync on display.
+        onChange?()
         messageTimer = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(message.isTrial || message == .copied ? 2 : 7)) } catch { return }
+            let duration = message.isTrial ? 3 : (message == .copied ? 2 : 7)
+            do { try await Task.sleep(for: .seconds(duration)) } catch { return }
             self?.dismissMessage()
         }
     }
@@ -1055,6 +1156,11 @@ enum BadgeMessage: Equatable {
 
     func badgeReview() {
         guard idle, badgeMessage != nil else { return }
+        if badgeMessage?.isSample == true {
+            dismissMessage()
+            showWindow?()
+            return
+        }
         let setup = badgeMessage == .access
         dismissMessage()
         page = setup ? .setup : .dictate
@@ -1118,14 +1224,23 @@ enum BadgeMessage: Equatable {
 
     private func fail(_ error: Error, _ id: UUID) {
         guard session.token == id else { return }
+        let sample = practice == .recording
         cancel(silent: true)
         play(.failed)
         self.error = error.localizedDescription
-        if startedWithShortcut { display(.failed) } else { page = .dictate }
+        if sample { display(.sampleFailed) }
+        else if startedWithShortcut { display(.failed) } else { page = .dictate }
         onChange?()
     }
 
     func cancel(silent: Bool = false) {
+        if practice.active {
+            practice = .off
+            practiceTyping = false
+            practiceWantsTyping = false
+            practiceTimer?.cancel()
+            practiceTimer = nil
+        }
         heldSession = nil
         remember(nil)
         let announce = !silent && !idle
@@ -1202,6 +1317,8 @@ extension Controller {
         precondition(testing && shortcut.scope == .off)
         releaseEscape()
         session.cancel()
+        endPractice()
+        dismissMessage()
         editing = false
         testAccess(mic: .authorized, insertion: true)
         settings = Settings()
@@ -1308,6 +1425,26 @@ extension Controller {
             if state == "Hold" { setupStep = .hotkey; settings.activation = .hold }
             if state == "Practice" { setupStep = .test; tryingShortcut = true }
             if state == "Upgrade" { setupStep = .test; settings.setupCompleted = true; settings.setupVersion = "0.11.0" }
+        case "KeyPass", "VoiceReady", "VoiceTyping", "VoiceRecording", "VoiceResult", "VoiceCheck", "VoiceRetry":
+            page = .setup
+            setupStep = .test
+            if state == "KeyPass" {
+                setTryMode(true)
+                recordTrial(scope: .global, outside: true)
+                recordTrial(scope: .global, outside: true)
+            } else if state == "VoiceReady" || state == "VoiceTyping" {
+                practice = .armed
+                practiceTyping = state == "VoiceTyping"
+                display(.sampleArmed)
+            } else if state == "VoiceRecording" {
+                practice = .recording
+                let token = session.begin()!
+                _ = session.transition(token, to: .listening)
+                seconds = 4
+            } else {
+                practice = .result("Let’s meet at the café tomorrow.", state == "VoiceCheck" ? .requested : state == "VoiceRetry" ? .unavailable : .preview)
+                display(.sampleReady)
+            }
         case "Ready": break
         default: preconditionFailure("Missing render fixture")
         }
@@ -1595,6 +1732,7 @@ extension Controller {
               board.changeCount == beforeHold else { throw Problem("Hold did not produce exactly one transcript.") }
         update(\.activation, Activation.toggle)
         print("PASS · Right Option Hold through Whisper, short tap, repeat, mic-off practice, interruption and release")
+        try await testVoicePractice(buffer: buffer, board: board, tap: tap, press: press)
         if CommandLine.arguments.contains("--test-failed-exit") {
             throw Problem("Intentional test failure with Metal loaded.")
         }
@@ -1635,6 +1773,87 @@ extension Controller {
 // Only reachable in the isolated --self-test profile. This uses the production
 // capture buffer, toggle, offline recognizer, cleanup, delivery and shutdown.
 extension Controller {
+    private func testVoicePractice(buffer: AVAudioPCMBuffer, board: NSPasteboard, tap: () throws -> Void,
+                                   press: (Bool) throws -> Void) async throws {
+        guard testing, idle, let expected = last?.text else { throw Problem("Missing practice baseline.") }
+        let old = (settings, scope, page, fixtureTarget, last, history, secondary, board.changeCount)
+        defer {
+            endPractice()
+            page = old.2
+            scope = old.1
+            fixtureTarget = old.3
+            settings = old.0
+            shortcut.usesHold = hold
+        }
+        func fresh() {
+            let input = CaptureBuffer(rate: buffer.format.sampleRate)
+            input.append(buffer)
+            testInput = input
+        }
+        testAccess(mic: .authorized, insertion: true)
+        beginSetup(.test)
+        settings.output = .both
+        settings.provider = .openAI
+        armPractice()
+        guard practice == .off else { throw Problem("Cloud practice armed.") }
+        settings.provider = .local
+        settings.prompt.instructions = "Do not call the fixture editor."
+        settings.prompt.edit = true
+        scope = .global // The actual fixture registration remains local.
+        var writes = [String]()
+        var eligible = true
+        fixtureTarget = InsertionTarget(matches: { eligible }, direct: { text in
+            writes.append(text)
+            return .success
+        }, paste: { false })
+        for send in [false, true, true] {
+            fresh()
+            armPractice()
+            guard practice == .armed, !practiceTyping, idle, badgeMessage == .sampleArmed else {
+                throw Problem("Practice started without a user gesture.")
+            }
+            practiceTyping = send
+            try tap()
+            guard practice == .recording && phase == .listening else { throw Problem("Practice did not start.") }
+            try tap()
+            await work?.value
+            let delivery: PracticeDelivery = !send ? .preview : eligible ? .requested : .unavailable
+            guard idle, practice == .result(expected, delivery), badgeMessage == .sampleReady, !practiceTyping,
+                  last == old.4, history == old.5, secondary == old.6, board.changeCount == old.7,
+                  writes == (send ? [expected] : []) else { throw Problem("Speech practice escaped the selected destination.") }
+            if delivery == .requested {
+                confirmPracticeTyping(true)
+                guard practice == .result(expected, .confirmed) else { throw Problem("Missing typing confirmation.") }
+                eligible = false
+            }
+            try tap()
+            guard idle else { throw Problem("A second practice take was armed automatically.") }
+        }
+        fresh()
+        armPractice()
+        try tap()
+        try tap()
+        endPractice()
+        await work?.value
+        guard practice == .off, idle, writes == [expected], badgeMessage == nil else { throw Problem("Late practice result.") }
+        fresh()
+        settings.activation = .hold
+        shortcut.usesHold = true
+        armPractice()
+        try press(true)
+        try await Task.sleep(for: .milliseconds(235))
+        guard practice == .recording, recordingByHold else { throw Problem("Practice hold ignored.") }
+        try press(false)
+        await work?.value
+        guard practice == .result(expected, .preview) else { throw Problem("Practice Hold release failed.") }
+        page = .dictate
+        guard practice == .off, badgeMessage == nil, idle, last == old.4,
+              history == old.5, secondary == old.6, board.changeCount == old.7, writes == [expected] else {
+            throw Problem("Practice result was retained or copied.")
+        }
+        print("PASS · one-shot local practice, Toggle, Hold, optional typing, confirmation, unsafe target, cancellation, no cloud or history")
+    }
+
     func qualify(folder: URL) async throws {
         guard testing, let model = local, model.id == "base.en", settings.provider == .local,
               !settings.prompt.wantsEditing, !settings.autoCheck else { throw Problem("Unexpected fixture configuration.") }

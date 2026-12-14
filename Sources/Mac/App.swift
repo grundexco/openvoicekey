@@ -48,6 +48,21 @@ import SwiftUI
             if testing {
                 Task {
                     do {
+                        if CommandLine.arguments.contains("--check-close-quit") {
+                            app.update(\.onClose, WindowCloseAction.quit)
+                            window.orderFront(nil)
+                            try await Task.sleep(for: .milliseconds(140))
+                            guard let close = window.standardWindowButton(.closeButton), close.isEnabled else {
+                                throw Problem("No usable close button.")
+                            }
+                            // A stuck AppKit termination loop would also block a main-actor timer.
+                            DispatchQueue.global().asyncAfter(deadline: .now() + 6) {
+                                fputs("Self-test failed: Quit on close did not terminate the test app.\n", stderr)
+                                _exit(1)
+                            }
+                            close.performClick(nil)
+                            return
+                        }
                         if CommandLine.arguments.contains("--qualify") {
                             let data = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
                                 .appendingPathComponent(".build/smoke", isDirectory: true)
@@ -115,6 +130,17 @@ import SwiftUI
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if app.settings.onClose == .quit {
+            guard app.idle, app.busyID == nil else {
+                app.notice = "Finish or cancel the current task before quitting."
+                return false
+            }
+            app.endPractice()
+            // Finish the close callback before AppKit enters its nested Quit
+            // loop. Shutdown needs a free main queue to send the async reply.
+            NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
+            return false
+        }
         // A manual close ends the test. A system Quit & Reopen should resume it.
         if app.page == .shortcutGuide || app.page == .setup { app.page = .dictate }
         return true
@@ -160,6 +186,12 @@ import SwiftUI
         permissionTimer?.invalidate()
         Task { @MainActor in
             await app.shutdown()
+            if isSelfTest && CommandLine.arguments.contains("--check-close-quit") {
+                do { try FileManager.default.removeItem(at: app.store.root) }
+                catch { fputs("Could not clean up test data.\n", stderr); exit(1) }
+                print("PASS · red close button requested normal application shutdown")
+                fflush(stdout)
+            }
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
@@ -244,7 +276,7 @@ import SwiftUI
         if app.menuIconAvailable != available { app.menuIconAvailable = available }
         // Keep a way back into the app even when macOS hides its item.
         guard !window.isVisible, !window.isMiniaturized else { return }
-        let policy: NSApplication.ActivationPolicy = available ? .accessory : .regular
+        let policy: NSApplication.ActivationPolicy = app.settings.onClose.hideDock(iconVisible: available) ? .accessory : .regular
         if NSApp.activationPolicy() != policy { NSApp.setActivationPolicy(policy) }
     }
 
@@ -311,6 +343,8 @@ import SwiftUI
             item("Show shortcut setup…", #selector(showGuide))
         } else if app.tryingShortcut {
             item("End shortcut test", #selector(endTest))
+        } else if app.practice == .armed {
+            item("End voice test", #selector(endVoiceTest))
         } else if app.idle || app.phase == .listening {
             let name = app.idle ? (app.canRecord && app.page != .setup ? "Start dictation" : "Set up dictation…") : "Stop and transcribe"
             item(name, #selector(toggle), app.idle ? "mic.fill" : "stop.fill")
@@ -367,6 +401,7 @@ import SwiftUI
     @objc private func allDictations() { app.page = .history; present() }
 
     @objc private func showGuide() { app.showShortcutGuide(); present() }
+    @objc private func endVoiceTest() { app.endPractice() }
     @objc private func endTest() { app.setTryMode(false) }
     @objc private func home() { app.page = .dictate; present() }
     @objc private func settings() { app.preferences = .shortcut; app.page = .settings; present() }
@@ -394,12 +429,12 @@ import SwiftUI
         statusButton?.contentTintColor = app.phase == .listening ? .systemRed : nil
         statusButton?.toolTip = "OpenVoiceKey · " + app.statusText
         if app.idle && !app.previewing && app.badgeMessage == nil {
-            motion.hide(badge, animated: !isSelfTest && app.settings.badge.position == .notch)
+            motion.hide(badge, animated: !isSelfTest && display.options.position == .notch)
             activeScreen = nil
             return
         }
         display.update(app)
-        let options = app.settings.badge
+        let options = display.options
         let customScreen = options.position == .custom ? NSScreen.screens.first { $0.identifierNumber == options.displayID } : nil
         guard let screen = customScreen ?? activeScreen ?? NSScreen.main ?? NSScreen.screens.first else { return }
         activeScreen = screen
@@ -566,6 +601,21 @@ import SwiftUI
                     if x > bitmap.pixelsWide * 2 / 3 && c.redComponent > 0.8 && c.greenComponent < 0.4 { stop = true }
                 }
                 guard timer, levels, stop else { throw Problem("Missing timer, voice levels or Stop in \(prefix)\(style.rawValue).") }
+                if style == .minimal {
+                    // Measure the painted circle, not the larger invisible click target.
+                    let redRows = (seam..<bitmap.pixelsHigh).filter { y in
+                        (bitmap.pixelsWide * 2 / 3..<bitmap.pixelsWide).contains { x in
+                            guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
+                            return c.redComponent > 0.8 && c.greenComponent < 0.4
+                        }
+                    }
+                    guard let first = redRows.first, let last = redRows.last,
+                          abs(CGFloat(first - seam) - 7 * scale) <= 1,
+                          abs(CGFloat(bitmap.pixelsHigh - 1 - last) - 7 * scale) <= 1,
+                          abs(CGFloat(last - first + 1) - 20 * scale) <= 1 else {
+                        throw Problem("Uneven Compact stop button clearance in \(prefix)preview.")
+                    }
+                }
             }
         }
         app.update(\.badge.alignment, NotchAlignment.center)
@@ -717,6 +767,15 @@ import SwiftUI
                 }
             }
             print("PASS · real red close, menu-bar-only activation, local shortcut, Show dictation, Dock restoration twice")
+            app.update(\.onClose, WindowCloseAction.dock)
+            window.performClose(nil)
+            try await Task.sleep(for: .milliseconds(320))
+            guard !window.isVisible, NSApp.activationPolicy() == .regular, app.menuIconAvailable else {
+                throw Problem("The Keep in Dock preference was ignored.")
+            }
+            present()
+            app.update(\.onClose, WindowCloseAction.menuBar)
+            print("PASS · Keep in Dock retained regular activation on close")
             window.orderOut(nil)
         }
         app.preferences = .shortcut
@@ -743,6 +802,30 @@ import SwiftUI
         try await capture("ShortcutTest")
         app.page = .dictate
         app.setTryMode(true)
+        let priorPosition = app.settings.badge.position
+        app.update(\.badge.position, BadgePosition.bottomLeft)
+        animateTestTake = CommandLine.arguments.contains("--check-panel")
+        let wasActive = NSApp.isActive
+        NSApp.sendEvent(try option(61, true))
+        NSApp.sendEvent(try option(61, false))
+        guard app.idle, app.badgeMessage == .localKey, display.message == .localKey else {
+            throw Problem("Hotkey reached Setup, but its nonactivating panel did not get the test result.")
+        }
+        if animateTestTake {
+            try await Task.sleep(for: .milliseconds(400))
+            guard badge.isVisible, !badge.isKeyWindow, NSApp.isActive == wasActive,
+                  display.options.position == .notch, display.options.alignment == .center,
+                  app.settings.badge.position == .bottomLeft,
+                  display.layout.controls.height == 38, let content = badge.contentView,
+                  let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) else {
+                throw Problem("The trial badge did not appear independently at the notch.")
+            }
+            content.cacheDisplay(in: content.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent("TestKey.png"))
+        }
+        print("PASS · Right Option reached the test panel while idle with a different saved badge position")
+        animateTestTake = false
+        app.update(\.badge.position, priorPosition)
         try await capture("KeyTest")
         app.setTryMode(false)
         app.showShortcutGuide()
@@ -890,7 +973,8 @@ import SwiftUI
                           "Editing", "EditFailed", "Dictionary", "Prompts", "Shortcut", "General", "Typed", "Indicator", "Sounds", "Privacy",
                           "Guide", "GuideOff", "GuideWaiting", "GuideRetry", "GuideTest", "GuideSuccess", "EnableInsertion",
                           "ComboSetup", "ComboGuide", "ComboPassed", "ComboWaiting", "MicChoice", "MicMissing",
-                          "SetupModel", "TypeOutput", "Hold", "Practice", "Upgrade"]
+                          "SetupModel", "TypeOutput", "Hold", "Practice", "Upgrade", "KeyPass", "VoiceReady",
+                          "VoiceTyping", "VoiceRecording", "VoiceResult", "VoiceCheck", "VoiceRetry"]
             for dark in [true, false] {
                 window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                 for compact in [false, true] {
@@ -907,11 +991,12 @@ import SwiftUI
                         }
                         try await capture(prefix + state)
                         guard view.bounds.size == size else { throw Problem("Window size changed in " + state) }
-                        if state == "Listening" || state == "ConfirmCancel", let content = badge.contentView {
+                        let testBadge = ["KeyPass", "VoiceReady", "VoiceRecording", "VoiceResult"].contains(state)
+                        if state == "Listening" || state == "ConfirmCancel" || testBadge, let content = badge.contentView {
                             content.layoutSubtreeIfNeeded()
                             guard let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { throw Problem("Missing badge.") }
                             content.cacheDisplay(in: content.bounds, to: bitmap)
-                            try bitmap.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent(prefix + (state == "Listening" ? "Badge.png" : "ConfirmBadge.png")))
+                            try bitmap.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent(prefix + (testBadge ? state + "Badge.png" : state == "Listening" ? "Badge.png" : "ConfirmBadge.png")))
                         }
                     }
                 }

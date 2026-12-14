@@ -10,11 +10,17 @@ With Adapt to typed text off, typing text first should leave the dictated capita
 
 Check the five everyday sidebar actions, the conditional Setup entry, Settings → Setup, the Command-comma shortcut, General, Indicator, Sounds, Privacy, History retention and Models → Prompts. Check the centered record button before the first result and the compact controls afterwards. Confirm light and dark at 804 × 592 and 912 × 654. The scored benchmark uses Faithful for raw recognition. The 500 additional endurance cycles use Natural.
 
+For Compact, check the center and both side positions on a light menu bar. Verify equal 7-point gaps around the 20-point Stop circle, a 34-point control row and no horizontal change at the camera edge. Run the test app through `bash Scripts/smoke.sh --check-window --check-panel` and `bash Scripts/smoke.sh --check-close-quit` after building. The latter should exit normally via the real red close button.
+
 ### Guided setup, input selection and the menu
 
 Use separate disposable profiles for first launch, upgrade and normal relaunch. Confirm a ready upgrade shows one review, missing permission routes to the relevant step, and an unfinished setup can be skipped and reopened. Simulate a missing selected input. Test physical USB and built-in selection only with authorization. Confirm the audio actually comes from the selected source, system defaults are unchanged and disconnects never send an unintended take. Check rapid releases during startup and changing focus in both Toggle and Hold.
 
 Open the menu with six synthetic entries, including the latest ID twice. Check exactly four distinct rows. Copy each, compare the full Unicode payload on an isolated board and check the history action. Repeat with previews hidden, retention disabled and expired rows. Test native menu geometry and VoiceOver separately on supported macOS versions.
+
+Compare all local choices by download size in Setup and Models. Check the active model survives browsing a different download, cancellation and offline failure. During Test hotkey verify the notch shows each tap or Hold release while the microphone stays off. Set a different recording indicator position and repeat. Verify the original position returns for normal takes.
+
+Use an isolated profile and generated audio for automatic practice tests. Test a microphone only in an approved owner session. Check expiry before starting, early release, 20-second cutoff, Escape twice, the red close button, silent input, a changed destination and cancellation while decoding. The sample must clear on exit. A sent paste is unconfirmed until the user confirms it. Check the actual target after refocus. Verify the test leaves normal history, recovery, the second clipboard and prompts untouched. Verify all three window close actions and the hidden status item fallback.
 
 ## Reproducible checks
 
