@@ -16,7 +16,7 @@ offline with Whisper or bring your own OpenAI or Google API key.
 ## Get started
 
 The Mac preview requires macOS 14 or later on Apple silicon.
-The download above is 0.4.0. The screenshots show the 0.7.0 development build.
+The download above is 0.4.0. The screenshots show the 0.8.0 development build.
 The ZIP is ad hoc signed and has no Apple notarization. macOS may prevent a
 downloaded build from opening. You can also build it locally with the steps below.
 
@@ -48,10 +48,16 @@ current build in System Settings, return to **Setup** and click **Check again**.
 An ad hoc build may need permission again. A shortcut that works in this
 window can still require additional access for other applications.
 
-Click the red close button or press **⌘W** to hide the window and Dock icon.
-The shortcut stays active. Click the menu bar microphone and choose
-**Show dictation** to bring both back, or **Quit OpenVoiceKey** to exit.
-If the menu bar is crowded, open the app again from Finder.
+Click the waveform on the right of the Mac menu bar for dictation,
+copy, setup and sound controls. Click the red close button or press **⌘W**
+to hide the window and Dock icon. The global shortcut stays active.
+Choose **Show dictation** from the waveform to bring the window back,
+or **Quit OpenVoiceKey** to exit.
+
+If the waveform is missing, check **Indicator → Restore icon**. On macOS 26,
+check **System Settings → Menu Bar → Allow in the Menu Bar** for OpenVoiceKey.
+If the app has no entry, quit and reopen from Finder. When the menu item
+has no visible slot, OpenVoiceKey keeps its Dock icon available.
 
 Switch apps and windows freely while speaking. Put the cursor where you
 want the transcript and tap the shortcut to stop. Leave the cursor there
@@ -117,13 +123,17 @@ right Option are distinct. Caps Lock and Globe may still trigger system actions.
 
 ### Indicator and output
 
-**Indicator** defaults to a waveform below the Mac notch
-or menu bar. Choose a level meter or compact timer, and any of six top and bottom
-positions. To drag the timer or waveform, choose **Custom** and **Show preview**.
-The indicator stays fixed while you dictate. The notch uses the hardware camera
-location, or the center of the menu bar on other displays. It uses Liquid Glass
-on macOS 26, supports earlier systems and respects Reduce Motion and Reduce
-Transparency.
+**Indicator** defaults to a black panel that extends from the camera
+housing while you speak. Its white waveform stays centered. The red
+button stops recording. Hover to reveal the discard button, or press Esc
+twice. Choose **Show preview** to try it with the microphone off.
+
+![Notch recording indicator during a simulated take](docs/notch.png)
+
+Choose a level meter or compact timer, or move the indicator to another
+position. Floating indicators use Liquid Glass on macOS 26. To reposition
+one, choose **Custom** and drag it during preview. The indicator stays
+fixed during recording and respects Reduce Motion and Reduce Transparency.
 
 | After dictation | Result |
 | --- | --- |
@@ -139,11 +149,11 @@ Mac clipboard leaves the slot intact.
 
 ## Sound feedback
 
-A heavier key press starts dictation and a lighter release ends it. A quiet
-double tap plays once if processing takes longer than 650 ms. Completion, errors
-and cancellation each have their own sound. The six 48 kHz stereo cues use
-[recorded keystrokes and synthesized resonances](Resources/Sounds/CREDITS.md).
-They ship inside the app and play offline.
+**Felt** is the default. A soft key press starts dictation and a lighter
+rebound ends it. **Glass** uses a pair of rounded notes that rise to start
+and fall to stop. Both play one quiet cue if processing takes longer than
+650 ms. Completion, errors and cancellation have distinct sounds.
+All [twelve original stereo cues](Resources/Sounds/CREDITS.md) play offline.
 
 Use the speaker on **Dictate** to mute feedback. In **Sounds** you can adjust
 the volume, turn off the processing cue or preview each sound with the mic off.
@@ -258,6 +268,12 @@ bash Scripts/build.sh
 open dist/OpenVoiceKey.app
 ```
 
+For a local development copy, run `bash Scripts/build.sh --development`
+and launch `dist/Development/OpenVoiceKey.app` from Finder. This uses a
+stable development bundle identifier separate from the release. The two
+copies share local settings, models and history. Quit one before opening
+the other. Each needs its own macOS permission approvals.
+
 For repeated development builds, set `OPENVOICEKEY_SIGN_IDENTITY` to your
 existing Apple Development signing identity before building. Otherwise the
 build uses ad hoc signing and macOS may treat each new binary as a different
@@ -274,11 +290,11 @@ source, verifies its checksum, and links it into the Swift app. Models are separ
 | `bash Scripts/test.sh` | Cleanup, retention, session ordering, cloud request fixtures, simulated key events, sound decoding, cue timing and audio conversion |
 | `bash Scripts/test-delivery.sh` | Opt-in Mac test. Checks direct insertion, targeted ⌘V, offline WebKit and two windows in the same app using a private test pasteboard. Requires existing Accessibility and event posting access. |
 | `bash Scripts/integration.sh` | Downloads Base English into `.build` and transcribes synthetic macOS speech twice |
-| `bash Scripts/smoke.sh` | Runs the built app with isolated test data, renders each page and indicator, and checks the Dock and status item configuration, a two-tap Right Option session, permission fixtures, offscreen notch transitions, local OCR on generated text, isolated clipboards, Whisper into an AppKit text view, focus loss, dictionary, menu and deletion |
+| `bash Scripts/smoke.sh` | Runs the built app with isolated test data, renders each page and indicator, and checks the Dock, menu commands and example status item positions, a two-tap Right Option session, permission fixtures, offscreen notch transitions, local OCR on generated text, isolated clipboards, Whisper into an AppKit text view, focus loss, dictionary, menu and deletion |
 | `bash Scripts/smoke.sh --render-states` | Checks 34 synthetic states at two window sizes in light and dark mode under `.build/smoke` |
-| `bash Scripts/smoke.sh --check-window` | Closes the main window twice and checks menu bar controls, shortcut handling and Dock restoration |
+| `bash Scripts/smoke.sh --check-window` | Closes the main window twice and checks a local menu fixture, shortcut handling and Dock restoration |
 | `bash Scripts/smoke.sh --check-panel` | Briefly shows the preview panel, tests its motion and reports access status without requesting permission |
-| `bash Scripts/package.sh` | Rebuilds, runs the app test, packages a ZIP with a SHA-256 checksum, verifies the icon and six sounds and launches the extracted copy |
+| `bash Scripts/package.sh` | Rebuilds, runs the app test, packages a ZIP with a SHA-256 checksum, verifies the icon and twelve sounds and launches the extracted copy |
 
 The tests use generated speech and never request microphone or Accessibility
 access. Run the app tests from an interactive Mac desktop. After source changes,

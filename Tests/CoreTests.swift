@@ -86,6 +86,11 @@ import Foundation
         print("PASS · hardware notch alignment with a side Dock, dragging only in Custom preview")
         precondition(Set(Cue.allCases.map(\.filename)).count == 6)
         precondition(SoundOptions().enabled && SoundOptions().processing)
+        var oldSound = try JSONDecoder().decode(SoundOptions.self, from: Data(#"{"enabled":false,"volume":0.3,"processing":true}"#.utf8))
+        precondition(oldSound.profile == .felt && !oldSound.enabled && oldSound.volume == 0.3)
+        oldSound.profile = .glass
+        let restored = try JSONDecoder().decode(SoundOptions.self, from: JSONEncoder().encode(oldSound))
+        precondition(restored.profile == .glass && restored == oldSound)
         try preferences()
         print("PASS · retention, cleanup, dictionary, 100 session cycles, catalog, hashes, WAV & cloud fixtures")
     }

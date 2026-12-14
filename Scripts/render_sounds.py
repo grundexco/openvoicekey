@@ -1,85 +1,89 @@
-"""Optional developer tool. Pass the original CC0 ZIP described in Resources/Sounds/CREDITS.md.
-Python 3 and NumPy are needed only when remastering. Normal builds use the bundled masters.
-"""
-import hashlib
-import io
+"""Render the original OpenVoiceKey cues offline. Requires Python 3 and NumPy."""
 from pathlib import Path
-import sys
 import wave
-import zipfile
 
 import numpy as np
 
 RATE = 48000
-root = Path(__file__).resolve().parents[1] / "Resources" / "Sounds"
-archive = Path(sys.argv[1]).read_bytes()
-if hashlib.sha256(archive).hexdigest() != "935eae2fa5c3742eacdd38c4ea0e9047f3887faa0701996498492c256db1b351":
-    sys.exit("Unexpected sample archive. Check its source and license.")
-bank = zipfile.ZipFile(io.BytesIO(archive))
+ROOT = Path(__file__).resolve().parents[1] / "Resources" / "Sounds"
+# Length, peak, and individual contacts (time in ms, resonance in Hz, intensity).
+FELT = {
+    "Start": (145, .49, [(0, 410, .16), (9, 189, 1), (20, 285, .20)]),
+    "Stop": (148, .43, [(0, 226, .70), (17, 308, .95), (24, 466, .13)]),
+    "Processing": (186, .19, [(0, 368, .92), (78, 440, .68)]),
+    "Done": (249, .26, [(0, 392, .54), (48, 587.33, .70)]),
+    "Error": (272, .37, [(0, 293.66, .86), (108, 196, 1)]),
+    "Cancel": (156, .31, [(0, 236, .64), (26, 165, 1)]),
+}
+GLASS = {
+    "Start": (198, .36, [(0, 329.63, 1), (27, 493.88, .57)]),
+    "Stop": (196, .33, [(0, 493.88, .78), (35, 329.63, 1)]),
+    "Processing": (204, .15, [(0, 493.88, .74), (75, 554.37, .65)]),
+    "Done": (294, .21, [(0, 493.88, .72), (61, 659.25, .84)]),
+    "Error": (310, .32, [(0, 392, .8), (119, 261.63, 1)]),
+    "Cancel": (209, .26, [(0, 293.66, 1), (40, 220, .58)]),
+}
 
 
 def unit(x):
     return x / np.max(np.abs(x))
 
 
-def key(number, start_ms, speed, cutoff):
-    # Separate each contact from the return stroke. Remove hum, soften top end.
-    with wave.open(io.BytesIO(bank.read(f"Single Keys/keypress-{number:03}.wav"))) as f:
-        assert (f.getframerate(), f.getsampwidth(), f.getnchannels()) == (44100, 2, 1)
-        x = np.frombuffer(f.readframes(f.getnframes()), "<i2").astype(float)
-    source = np.arange(len(t)) * (44100 / RATE) * speed + 44.1 * start_ms
-    x = np.interp(source, np.arange(len(x)), x, right=0)
-    x *= np.clip(t / 0.0015, 0, 1) * np.clip((0.068 - t * speed) / 0.018, 0, 1)
-    freq = np.fft.rfftfreq(len(t), 1 / RATE)
-    eq = (1 - np.exp(-(freq / 160)**4)) / (1 + (freq / cutoff)**4)
-    return unit(np.fft.irfft(np.fft.rfft(x) * eq, n=len(t)))
+def delayed(x, ms):
+    n = round(ms * RATE / 1000)
+    return np.pad(x, (n, 0))[:len(x)]
 
 
-def body(hz, decay=0.013):
-    # Short, inharmonic keycap and plate resonances excited by the impact.
-    phase = 2 * np.pi * hz * t + 0.6 * (1 - np.exp(-420 * t))
-    y = np.zeros_like(t)
-    for ratio, gain, damping in [(1, 1, 1), (1.57, .54, 1.9), (2.76, .35, 1.65), (4.9, .2, 3)]:
-        y += np.sin(phase * ratio) * np.exp(-t * damping / decay) * gain
-    return unit(y * (1 - np.exp(-1750 * t)))
+def shape(x, low, high):
+    f = np.fft.rfftfreq(len(x), 1 / RATE)
+    return np.fft.irfft(np.fft.rfft(x) * (1 - np.exp(-(f / low)**4)) /
+                        (1 + (f / high)**6), n=len(x))
 
 
-def at(ms, x):
-    i = round(ms * RATE / 1000)
-    return np.pad(x, (i, 0))[:len(x)]
+def contact(t, hz, glass, tail, rng):
+    # The pad compresses before the key bottoms out. Short partials die
+    # before the low body. The return stroke has a separate pitch and weight.
+    modes = ([(1, 1, 1), (2.007, .16, .48), (2.99, .052, .22)] if glass else
+             [(1, 1, 1), (1.59, .49, .71), (2.37, .30, .53),
+              (3.19, .20, .31), (4.77, .09, .27), (6.25, .05, .2)])
+    attack = .0048 if glass else .0024
+    bend = .20 if glass else 1.65
+    phase = 2 * np.pi * hz * t + bend * (1 - np.exp(-t / .0035))
+    body = sum(gain * np.exp(-t / (tail * decay)) * np.sin(ratio * phase)
+               for ratio, gain, decay in modes)
+    body *= (1 - np.exp(-t / attack))**2
+    # Band-limited surface texture, not a full-band noise spike.
+    grain = shape(rng.standard_normal(len(t)), 370, 1760)
+    grain *= (1 - np.exp(-t / .0018))**2 * np.exp(-t / .007)
+    return unit(body) + (.045 if glass else .32) * unit(grain)
 
 
-def render(name, ms, level):
-    global t
-    t = np.arange(round(RATE * ms / 1000)) / RATE
-    if name == "Start":
-        x = .26 * key(7, 0, 1.02, 7400)
-        x += at(9, key(12, 11, .72, 5600) + .68 * body(198) + .31 * body(362, .01))
-    elif name == "Stop":
-        x = .76 * key(20, 7, .86, 5600) + at(6, .45 * body(254))
-        x += at(18, key(8, 115, .98, 6900) + .19 * body(593))
-    elif name == "Processing":
-        x = key(3, 8, 1.23, 4500) + at(4, body(407, .009))
-        x += at(55, .83 * key(7, 0, 1.18, 4200) + .75 * body(486, .009))
-    elif name == "Done":
-        x = .74 * key(12, 11, 1.15, 5900) + at(4, .7 * body(440, .024))
-        x += at(55, .53 * key(8, 115, 1.08, 6100) + body(660, .035))
-    elif name == "Error":
-        x = key(20, 7, .89, 4700) + at(8, .69 * body(314, .022))
-        x += at(102, key(12, 11, .73, 4600) + .95 * body(212, .023))
-    elif name == "Cancel":
-        x = key(3, 8, .71, 3250) + at(4, body(172, .014))
-    # Narrow early reflections keep the impact centered on headphones and in mono.
-    stereo = np.stack([x + .095 * at(5.7, x) + .04 * at(15, x),
-                       x + .086 * at(7.4, x) + .05 * at(12.9, x)], axis=1)
-    stereo *= (np.minimum(t / .001, 1) * np.minimum(t[::-1] / .015, 1))[:, None]
-    stereo = unit(np.tanh(1.32 * unit(stereo))) * level
+def render(name, spec, glass, seed):
+    ms, peak, contacts = spec
+    rng = np.random.default_rng(seed)
+    t = np.arange(round(ms * RATE / 1000)) / RATE
+    tail = (.049 if glass else .016)
+    if name == "Done":
+        tail = .057 if glass else .031
+    if name == "Processing":
+        tail *= .65
+    x = sum(gain * delayed(contact(t, hz, glass, tail, rng), at)
+            for at, hz, gain in contacts)
+    x = shape(x, 105, 1900 if glass else 1650)
+    # Narrow reflections preserve the center image on laptop speakers.
+    stereo = np.stack([x + .072 * delayed(x, 6.8) + .039 * delayed(x, 15.2),
+                       x + .067 * delayed(x, 8.1) + .041 * delayed(x, 12.7)], axis=1)
+    for ramp in (t / .002, t[::-1] / .026):
+        stereo *= (.5 - .5 * np.cos(np.pi * np.minimum(1, ramp)))[:, None]
+    stereo = unit(stereo) * peak
     data = np.round(stereo * 8388607).astype("<i4").view(np.uint8).reshape(-1, 4)[:, :3]
-    with wave.open(str(root / (name + ".wav")), "wb") as f:
+    path = ROOT / (("Glass-" if glass else "") + name + ".wav")
+    with wave.open(str(path), "wb") as f:
         f.setparams((2, 3, RATE, 0, "NONE", ""))
         f.writeframes(data.tobytes())
 
 
-for args in [("Start", 104, .84), ("Stop", 108, .76), ("Processing", 139, .29),
-             ("Done", 234, .48), ("Error", 238, .64), ("Cancel", 112, .52)]:
-    render(*args)
+if __name__ == "__main__":
+    for index, (name, spec) in enumerate(FELT.items()):
+        render(name, spec, False, index)
+        render(name, GLASS[name], True, index + 100)

@@ -3,7 +3,12 @@ import SwiftUI
 
 @MainActor final class Application: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     private var app: Controller!
-    private var status: NSStatusItem!
+    private var status: NSStatusItem?
+    private let commands = NSMenu()
+    // A test launched by a shell must not register a menu bar item for that
+    // shell under the shipping app’s identity. Exercise the same menu locally.
+    private var testButton: NSButton?
+    private var statusButton: NSButton? { status?.button ?? testButton }
     private var window: NSWindow!
     private var badge: NSPanel!
     private var timer: Timer?
@@ -71,6 +76,7 @@ import SwiftUI
                     guard let self else { return }
                     if (self.app.page == .setup || self.app.page == .shortcutGuide) && self.window.isVisible { self.app.refreshAccess() }
                     else { self.app.repairShortcutIfNeeded() }
+                    if !self.window.isVisible || self.app.preferences == .recording { self.checkStatusItem() }
                 }
             }
             present()
@@ -102,9 +108,6 @@ import SwiftUI
         // Wait for AppKit to finish closing, and ignore a rapid reopen.
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.window.isVisible else { return }
-            if self.status.button == nil || !self.status.isVisible { self.installItem() }
-            guard self.status.button != nil, self.status.isVisible else { return }
-            NSApp.setActivationPolicy(.accessory)
             self.checkStatusItem()
         }
     }
@@ -116,7 +119,7 @@ import SwiftUI
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
-    @objc private func screensChanged() { activeScreen = nil; sync() }
+    @objc private func screensChanged() { activeScreen = nil; sync(); checkStatusItem() }
     @objc private func loseFocus() {
         // Notifications for the switch immediately before Stop can arrive
         // late. Check the actual foreground PID before invalidating the field.
@@ -172,24 +175,55 @@ import SwiftUI
     }
 
     private func installItem() {
-        if let status { NSStatusBar.system.removeStatusItem(status) }
-        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        let menu = NSMenu()
-        menu.delegate = self
-        status.menu = menu
-        status.isVisible = true
-        status.button?.imagePosition = .imageOnly
-        status.button?.setAccessibilityLabel("OpenVoiceKey dictation")
+        if isSelfTest {
+            testButton = NSButton(frame: NSRect(x: 0, y: 0, width: 24, height: 22))
+        } else {
+            if let status {
+                status.menu = nil
+                NSStatusBar.system.removeStatusItem(status)
+            }
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+            item.autosaveName = "OpenVoiceKey.Dictation"
+            item.menu = commands
+            item.isVisible = true
+            status = item
+        }
+        statusButton?.imagePosition = .imageOnly
+        statusButton?.setAccessibilityLabel("OpenVoiceKey dictation")
         sync()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.checkStatusItem() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.checkStatusItem() }
     }
 
     private func checkStatusItem() {
-        guard let item = status, let button = item.button else { return }
-        app.menuIconAvailable = item.isVisible && !button.isHidden && button.image != nil && button.frame.width > 0
+        // A hidden Control Center host can have a valid image, a nonzero
+        // button width and isVisible == true, but a frame below the display.
+        let available: Bool
+        if isSelfTest {
+            available = testButton?.image != nil
+        } else if let item = status, item.isVisible, let button = item.button,
+                  !button.isHidden, button.image != nil, let host = button.window {
+            let rect = host.convertToScreen(button.convert(button.bounds, to: nil))
+            available = NSScreen.screens.contains {
+                Self.inMenuBar(rect, screen: $0.frame, height: max($0.safeAreaInsets.top, NSStatusBar.system.thickness))
+            }
+        } else {
+            available = false
+        }
+        if app.menuIconAvailable != available { app.menuIconAvailable = available }
+        // Keep a way back into the app even when macOS hides its item.
+        guard !window.isVisible, !window.isMiniaturized else { return }
+        let policy: NSApplication.ActivationPolicy = available ? .accessory : .regular
+        if NSApp.activationPolicy() != policy { NSApp.setActivationPolicy(policy) }
+    }
+
+    static func inMenuBar(_ rect: CGRect, screen: CGRect, height: CGFloat) -> Bool {
+        guard rect.width > 0, rect.height > 0 else { return false }
+        return screen.contains(CGPoint(x: rect.midX, y: rect.midY)) &&
+            rect.midY >= screen.maxY - height - 2
     }
 
     private func buildMenu() {
+        commands.delegate = self
         installItem()
         let bar = NSMenu()
         let main = bar.addItem(withTitle: "OpenVoiceKey", action: nil, keyEquivalent: "")
@@ -231,20 +265,29 @@ import SwiftUI
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        func item(_ title: String, _ selector: Selector) {
-            menu.addItem(withTitle: title, action: selector, keyEquivalent: "").target = self
+        func item(_ title: String, _ selector: Selector, _ symbol: String? = nil) {
+            let row = menu.addItem(withTitle: title, action: selector, keyEquivalent: "")
+            row.target = self
+            if let symbol {
+                row.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            }
         }
-        menu.addItem(withTitle: "\(app.statusText) · \(app.modelTitle)", action: nil, keyEquivalent: "")
+        menu.addItem(withTitle: "OpenVoiceKey  ·  \(app.statusText)", action: nil, keyEquivalent: "")
+        if app.scope != .off {
+            let hint = app.scope == .global ? "Tap \(app.chord) to toggle" : "\(app.chord) in this window only"
+            menu.addItem(withTitle: hint, action: nil, keyEquivalent: "")
+        }
+        menu.addItem(.separator())
         if app.page == .shortcutGuide {
             item("Show shortcut setup…", #selector(showGuide))
         } else if app.tryingShortcut {
             item("End shortcut test", #selector(endTest))
         } else if app.idle || app.phase == .listening {
             let name = app.idle ? (app.canRecord ? "Start dictation" : "Set up dictation…") : "Stop and transcribe"
-            item(name + (app.scope != .off ? "    " + app.chord : ""), #selector(toggle))
+            item(name, #selector(toggle), app.idle ? "mic.fill" : "stop.fill")
         }
         if !app.idle { item(app.escapeAcrossApps ? "Cancel dictation    Esc twice" : "Cancel dictation", #selector(cancel)) }
-        if app.last != nil { item("Copy latest transcript", #selector(copyLatest)) }
+        if app.last != nil { item("Copy latest transcript", #selector(copyLatest), "doc.on.doc") }
         if app.secondary != nil {
             menu.addItem(.separator())
             if app.idle { item("Insert second clipboard at cursor", #selector(insertSecondary)) }
@@ -252,10 +295,12 @@ import SwiftUI
             item("Clear second clipboard", #selector(clearSecondary))
         }
         menu.addItem(.separator())
-        item("Show dictation", #selector(home))
-        item("Models…", #selector(models))
-        item("Shortcut & Output…", #selector(settings))
-        item("Set Up Dictation…", #selector(setup))
+        item("Show dictation", #selector(home), "macwindow")
+        item("Shortcut & Output…", #selector(settings), "keyboard")
+        item("Indicator & Menu Bar…", #selector(indicator), "menubar.rectangle")
+        item("Sounds…", #selector(sounds), app.settings.sound.enabled ? "speaker.wave.2" : "speaker.slash")
+        item("Models…", #selector(models), "square.stack.3d.up")
+        item("Set Up Dictation…", #selector(setup), "checklist")
         menu.addItem(.separator())
         item("Quit OpenVoiceKey", #selector(quit))
     }
@@ -264,6 +309,8 @@ import SwiftUI
     @objc private func endTest() { app.setTryMode(false) }
     @objc private func home() { app.page = .dictate; present() }
     @objc private func settings() { app.preferences = .shortcut; app.page = .settings; present() }
+    @objc private func indicator() { app.preferences = .recording; app.page = .settings; present() }
+    @objc private func sounds() { app.preferences = .sound; app.page = .settings; present() }
     @objc private func setup() { app.page = .setup; app.refreshAccess(); present() }
     @objc private func models() { app.page = .models; present() }
     @objc private func toggle() { app.toggle() }
@@ -275,13 +322,13 @@ import SwiftUI
     @objc private func quit() { NSApp.terminate(nil) }
 
     private func sync() {
-        let symbol = app.phase == .listening ? "record.circle.fill" : (app.idle ? "mic.fill" : "ellipsis.circle")
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "OpenVoiceKey")?
-            .withSymbolConfiguration(.init(pointSize: 15, weight: .semibold)) ?? Self.fallbackIcon
+        let symbol = app.phase == .listening ? "stop.circle.fill" : "ellipsis.circle"
+        let image = app.idle ? Self.waveIcon : (NSImage(systemSymbolName: symbol, accessibilityDescription: "OpenVoiceKey")?
+            .withSymbolConfiguration(.init(pointSize: 15, weight: .semibold)) ?? Self.waveIcon)
         image.isTemplate = true
-        status.button?.image = image
-        status.button?.contentTintColor = app.phase == .listening ? .systemRed : nil
-        status.button?.toolTip = "OpenVoiceKey · " + app.statusText
+        statusButton?.image = image
+        statusButton?.contentTintColor = app.phase == .listening ? .systemRed : nil
+        statusButton?.toolTip = "OpenVoiceKey · " + app.statusText
         if app.idle && !app.previewing && app.badgeMessage == nil {
             motion.hide(badge, animated: !isSelfTest && app.settings.badge.position == .notch)
             activeScreen = nil
@@ -292,22 +339,24 @@ import SwiftUI
         let customScreen = options.position == .custom ? NSScreen.screens.first { $0.identifierNumber == options.displayID } : nil
         guard let screen = customScreen ?? activeScreen ?? NSScreen.main ?? NSScreen.screens.first else { return }
         activeScreen = screen
-        let size = RecordingBadge.size(for: options, message: app.badgeMessage != nil)
         let safeTop = screen.safeAreaInsets.top > 0 ? screen.frame.maxY - screen.safeAreaInsets.top : screen.visibleFrame.maxY
-        let center: CGFloat
+        let center, width: CGFloat
         if let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
             center = (left.maxX + right.minX) / 2
-        } else { center = screen.frame.midX }
+            width = min(300, max(202, right.minX - left.maxX))
+        } else { center = screen.frame.midX; width = 220 }
+        if display.notchWidth != width { display.notchWidth = width }
+        let size = RecordingBadge.size(for: options, message: app.badgeMessage != nil, notchWidth: width)
         let point = options.origin(size: size, visible: screen.visibleFrame, safeTop: safeTop, notchCenter: center)
         let frame = NSRect(origin: point, size: size).integral
         if isSelfTest { badge.setFrame(frame, display: false); return }
         motion.show(badge, at: frame, animated: options.position == .notch)
     }
 
-    private static let fallbackIcon = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+    private static let waveIcon = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
         NSColor.black.setFill()
-        for (index, h) in [6, 12, 16, 9, 6].enumerated() {
-            let bar = NSRect(x: 1 + 3 * index, y: (18 - h) / 2, width: 2, height: h)
+        for (index, h) in [5, 12, 17, 10, 6].enumerated() {
+            let bar = NSRect(x: 1 + 3.5 * CGFloat(index), y: (18 - CGFloat(h)) / 2, width: 2, height: CGFloat(h))
             NSBezierPath(roundedRect: bar, xRadius: 1, yRadius: 1).fill()
         }
         return true
@@ -327,7 +376,8 @@ import SwiftUI
         let model = app.catalog.models[0]
         try FileManager.default.copyItem(at: folder.appendingPathComponent("Models/" + model.filename),
                                          to: app.store.models.appendingPathComponent(model.filename))
-        guard let view = window.contentView, let menu = status.menu, app.ready else { throw Problem("Window or menu is missing.") }
+        let menu = commands
+        guard let view = window.contentView, menu.delegate != nil, app.ready else { throw Problem("Window or menu is missing.") }
         guard !app.canRecord, !app.setupReady else { throw Problem("Missing microphone permission ignored.") }
         app.finishSetup()
         guard app.settings.setupCompleted != true else { throw Problem("Incomplete setup persisted.") }
@@ -347,9 +397,13 @@ import SwiftUI
               icon.representations.contains(where: { $0.pixelsWide == 1024 }) else {
             throw Problem("Missing Mac icon representations.")
         }
-        print("PASS · decoded all ten Mac icon representations")
+        let screen = CGRect(x: 0, y: 0, width: 2056, height: 1329)
+        guard Self.inMenuBar(CGRect(x: 1500, y: 1298, width: 24, height: 24), screen: screen, height: 38),
+              !Self.inMenuBar(CGRect(x: 7, y: -23, width: 24, height: 24), screen: screen, height: 38),
+              !Self.inMenuBar(.zero, screen: screen, height: 38) else { throw Problem("Bad menu location check.") }
+        print("PASS · visible and misplaced menu button frames, decoded all ten Mac icon representations")
         guard NSApp.activationPolicy() == .regular, NSApp.applicationIconImage != nil,
-              status.isVisible, status.button?.image != nil, status.button?.isHidden == false else {
+              statusButton?.image != nil, statusButton?.isHidden == false else {
             throw Problem("Dock or status item configuration is missing.")
         }
         app.update(\.customShortcut, Shortcut.rightOption)
@@ -428,7 +482,7 @@ import SwiftUI
         try await Task.sleep(for: .milliseconds(310))
         guard !motion.shown, !motion.animating else { throw Problem("Notch failed to retract.") }
         let initial = BadgeMotion.hiddenTransform(restingFrame.height)
-        guard initial.m42 >= restingFrame.height, initial.m11 < 1, !badge.isMovable,
+        guard initial.m42 >= restingFrame.height, initial.m11 == 1, !badge.isMovable,
               !badge.isMovableByWindowBackground else { throw Problem("Notch must emerge from above and stay locked.") }
         app.moveBadge(frame: restingFrame, visible: restingFrame, display: 123)
         guard app.settings.badge.position == .notch else { throw Problem("Notch preview should never move.") }
@@ -474,7 +528,7 @@ import SwiftUI
                 if iteration == 0 { red.performClick(nil) } else { window.performClose(nil) }
                 try await Task.sleep(for: .milliseconds(420))
                 guard !window.isVisible, NSApp.activationPolicy() == .accessory,
-                      status.isVisible, status.button?.image != nil, app.scope == .local else {
+                      app.menuIconAvailable, statusButton?.image != nil, app.scope == .local else {
                     throw Problem("Closing failed to leave the menu bar active without a Dock icon.")
                 }
                 app.setTryMode(true)
@@ -570,7 +624,7 @@ import SwiftUI
         }
         try app.testCombinationAndModifier()
         app.update(\.shortcutEnabled, false)
-        print("PASS · regular Dock app, menu bar icon, Right Option capture and local event dispatch")
+        print("PASS · regular Dock app, local menu fixture, Right Option capture and local event dispatch")
         let sample = NSImage(size: NSSize(width: 620, height: 110))
         sample.lockFocus()
         NSColor.white.setFill()
@@ -626,7 +680,7 @@ import SwiftUI
                         try await capture(prefix + state)
                         guard view.bounds.size == size else { throw Problem("Window size changed in " + state) }
                         if state == "Listening" || state == "ConfirmCancel", let content = badge.contentView {
-                            let size = RecordingBadge.size(for: app.settings.badge)
+                            let size = RecordingBadge.size(for: app.settings.badge, notchWidth: display.notchWidth)
                             badge.setContentSize(size)
                             content.layoutSubtreeIfNeeded()
                             guard let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { throw Problem("Missing badge.") }

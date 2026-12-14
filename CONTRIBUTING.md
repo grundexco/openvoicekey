@@ -49,11 +49,13 @@ API keys, private dictations or screenshots of unrelated work in reports.
     The count should be two and the mic should remain off. Check the local
     fallback before allowing Input Monitoring. Check All apps with a disposable
     text editor focused, including after sleep and after reopening the app.
-13. Click the red close button. Verify the Dock icon disappears and the
-    menu bar microphone and shortcut still work. Choose Show dictation and
-    check that the same window and Dock icon return. Repeat with ⌘W. Check
-    Quit OpenVoiceKey and verify only one microphone item appears.
-14. Preview each sound. Test mute, volume and a cancelled take. A fast result
+13. Launch the actual bundle from Finder. Click the waveform on the right
+    of the menu bar. Confirm it opens Sounds and Indicator. Close with the
+    red button and verify the Dock icon disappears. Choose Show dictation
+    to restore it. Repeat with ⌘W. When macOS hides the item, check that
+    the Dock remains available. The automated menu fixture cannot establish
+    visibility on the user’s desktop.
+14. Preview all six sounds in Felt and Glass. Test mute, volume and a cancelled take. A fast result
     skips processing. A slower result plays one processing cue. Check that
     speaker playback does not create a spurious transcript on a silent take.
 

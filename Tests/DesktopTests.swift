@@ -146,8 +146,8 @@ import Foundation
         var played = [Cue]()
         let assets = URL(fileURLWithPath: "Resources/Sounds", isDirectory: true)
         var distinct = Set<Data>()
-        for cue in Cue.allCases {
-            let url = assets.appendingPathComponent(cue.filename)
+        for file in SoundProfile.allCases.flatMap({ profile in Cue.allCases.map(profile.file) }) {
+            let url = assets.appendingPathComponent(file)
             distinct.insert(try Data(contentsOf: url))
             let sound = try AVAudioFile(forReading: url)
             let format = sound.processingFormat
@@ -158,11 +158,13 @@ import Foundation
             for side in 0..<2 {
                 let samples = UnsafeBufferPointer(start: decoded.floatChannelData![side], count: Int(decoded.frameLength))
                 precondition(samples.first == 0 && samples.last == 0)
-                precondition(samples.allSatisfy { $0.isFinite && abs($0) < 0.9 })
-                precondition(samples.contains { abs($0) > 0.22 })
+                precondition(samples.allSatisfy { $0.isFinite && abs($0) <= 0.50 })
+                precondition(samples.contains { abs($0) > 0.12 })
+                // Catch hard discontinuities or unexpectedly sharp transients.
+                precondition(zip(samples, samples.dropFirst()).allSatisfy { abs($1 - $0) < 0.04 })
             }
         }
-        precondition(distinct.count == 6)
+        precondition(distinct.count == 12)
         let feedback = Feedback(directory: assets) { cue, sound in
             precondition(sound.duration > 0 && sound.duration < 0.4)
             precondition(abs(sound.volume - 0.42) < 0.01)
@@ -171,6 +173,11 @@ import Foundation
         }
         let options = SoundOptions()
         for cue in Cue.allCases { feedback.play(cue, options) }
+        precondition(played == Cue.allCases)
+        played.removeAll()
+        var glass = options
+        glass.profile = .glass
+        for cue in Cue.allCases { feedback.play(cue, glass) }
         precondition(played == Cue.allCases)
         played.removeAll()
         feedback.play(.down, SoundOptions(enabled: false))
@@ -188,7 +195,7 @@ import Foundation
         feedback.play(.cancel, options)
         try await Task.sleep(for: .milliseconds(800))
         precondition(played == [.up, .complete, .up, .processing, .failed, .up, .cancel])
-        print("PASS · six decoded sounds, mute, release timing, delayed processing and cancellation")
+        print("PASS · twelve decoded sounds, both profiles, mute, release timing, delayed processing and cancellation")
         let bare = Shortcut.capture(code: 0, flags: [], characters: "a")!
         precondition(bare.modifiers == 0 && bare.label == "A")
         let chord = Shortcut.capture(code: 2, flags: [.option, .control], characters: "d")!

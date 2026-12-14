@@ -3,6 +3,7 @@
 dist/
 .DS_Store
 *.wav
+!Resources/Sounds/Glass-*.wav
 !Resources/Sounds/Start.wav
 !Resources/Sounds/Stop.wav
 !Resources/Sounds/Processing.wav

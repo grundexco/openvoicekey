@@ -46,6 +46,7 @@ extension NSScreen {
 // Rendering this model never reads the main window, history or transcript.
 @MainActor final class BadgeDisplay: ObservableObject {
     @Published var options = IndicatorOptions()
+    @Published var notchWidth: CGFloat = 220
     @Published var preview = false
     @Published var phase = Phase.idle
     @Published var status = ""
@@ -69,25 +70,14 @@ extension NSScreen {
     }
 }
 
-// The top edge meets the camera housing. Smooth shoulders flare out below it.
+// The camera housing is already black. Extending its straight edges without a
+// top stroke or blur keeps the join invisible even over a light menu bar.
 struct BadgeOutline: Shape {
     let docked: Bool
     func path(in rect: CGRect) -> Path {
         if !docked { return Capsule(style: .continuous).path(in: rect) }
-        let shoulder: CGFloat = 16
-        let radius: CGFloat = 23
-        let x = rect.minX, y = rect.minY, w = rect.width, h = rect.height
-        func p(_ a: CGFloat, _ b: CGFloat) -> CGPoint { CGPoint(x: x + a, y: y + b) }
-        var path = Path()
-        path.move(to: p(shoulder, 0))
-        path.addLine(to: p(w - shoulder, 0))
-        path.addCurve(to: p(w, 22), control1: p(w - shoulder, 10), control2: p(w, 7))
-        path.addCurve(to: p(w - radius, h), control1: p(w, h - 9), control2: p(w - 8, h))
-        path.addLine(to: p(radius, h))
-        path.addCurve(to: p(0, 22), control1: p(8, h), control2: p(0, h - 9))
-        path.addCurve(to: p(shoulder, 0), control1: p(0, 7), control2: p(shoulder, 10))
-        path.closeSubpath()
-        return path
+        return UnevenRoundedRectangle(bottomLeadingRadius: 18, bottomTrailingRadius: 18,
+                                      style: .continuous).path(in: rect)
     }
 }
 
@@ -111,9 +101,13 @@ private struct BadgeMaterial: View {
         }
     }
     var body: some View {
+        if shape.docked { shape.fill(Color.black) }
+        else { floating }
+    }
+    private var floating: some View {
         base
             .overlay(shape.fill(LinearGradient(colors: [
-                .black.opacity(shape.docked ? 1 : 0.46),
+                .black.opacity(0.46),
                 .black.opacity(opaque ? 0.9 : 0.54), .black.opacity(opaque ? 0.84 : 0.38)
             ], startPoint: .top, endPoint: .bottom)))
             .overlay(shape.fill(LinearGradient(stops: [
@@ -122,7 +116,7 @@ private struct BadgeMaterial: View {
                 .init(color: .white.opacity(opaque ? 0 : 0.095), location: 1)
             ], startPoint: .top, endPoint: .bottom)))
             .overlay(shape.stroke(LinearGradient(colors: [
-                .white.opacity(shape.docked ? 0 : 0.35), .white.opacity(0.11),
+                .white.opacity(0.35), .white.opacity(0.11),
                 .white.opacity(contrast == .increased ? 0.82 : 0.30)
             ], startPoint: .top, endPoint: .bottom), lineWidth: 1.25))
             .clipShape(shape)
@@ -133,18 +127,18 @@ struct RecordingBadge: View {
     let app: Controller
     @ObservedObject var display: BadgeDisplay
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
     private var style: BadgeStyle { display.options.style }
     private var isNotch: Bool { display.options.position == .notch }
     private var movable: Bool { display.options.canDrag(preview: display.preview) }
-    static func size(for options: IndicatorOptions, message: Bool = false) -> CGSize {
-        let notch = options.position == .notch
-        let width: CGFloat = notch ? 252 : (options.style == .minimal && !message ? 190 : 250)
-        return CGSize(width: width, height: notch ? 50 : 46)
+    static func size(for options: IndicatorOptions, message: Bool = false, notchWidth: CGFloat = 220) -> CGSize {
+        if options.position == .notch { return CGSize(width: notchWidth, height: 38) }
+        return CGSize(width: options.style == .minimal && !message ? 190 : 250, height: 46)
     }
 
     var body: some View {
-        let rect = Self.size(for: display.options, message: display.message != nil)
-        HStack(spacing: 10) {
+        let rect = Self.size(for: display.options, message: display.message != nil, notchWidth: display.notchWidth)
+        HStack(spacing: isNotch ? 7 : 10) {
             if display.confirmingCancel {
                 Circle().fill(OVKTheme.amber).frame(width: 7, height: 7).accessibilityHidden(true)
                 Text("Esc again to cancel").font(.system(size: 12, weight: .semibold))
@@ -158,9 +152,11 @@ struct RecordingBadge: View {
                 Spacer(minLength: 0)
                 close("Dismiss test status") { app.dismissMessage() }
             } else if let message = display.message {
-                Image(systemName: message == .copied ? "checkmark.circle.fill" : (message == .failed ? "exclamationmark.circle" : "doc.text"))
-                    .foregroundStyle(OVKTheme.amber)
-                Text(message.title).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                if message != .access || !isNotch {
+                    Image(systemName: message == .copied ? "checkmark.circle.fill" : (message == .failed ? "exclamationmark.circle" : "doc.text"))
+                        .foregroundStyle(.white)
+                }
+                Text(message.title).font(.system(size: 12, weight: .medium)).lineLimit(1).minimumScaleFactor(0.8)
                 Spacer(minLength: 0)
                 if message == .copy || message == .access {
                     Button("Copy") { app.badgeCopy() }.foregroundStyle(OVKTheme.ivory)
@@ -169,6 +165,8 @@ struct RecordingBadge: View {
                     Button(message == .access ? "Setup" : "View") { app.badgeReview() }.foregroundStyle(OVKTheme.ivory)
                 }
                 close("Dismiss") { app.dismissMessage() }
+            } else if isNotch {
+                dockedControls
             } else {
                 HStack(spacing: 9) {
                     if movable {
@@ -212,9 +210,77 @@ struct RecordingBadge: View {
                 }
             }
         }.buttonStyle(.plain).font(.callout.bold()).foregroundStyle(OVKTheme(scheme: .dark).ink)
-            .padding(.horizontal, isNotch ? 21 : 14).padding(.top, isNotch ? 4 : 0)
+            .padding(.horizontal, isNotch ? 10 : 14)
             .frame(width: rect.width, height: rect.height)
             .background(BadgeMaterial(shape: BadgeOutline(docked: isNotch))).colorScheme(.dark)
+            .onHover { inside in
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) { hovering = inside }
+            }
+    }
+
+    // Keep the waveform optically centered independently of both buttons.
+    private var dockedControls: some View {
+        let recording = display.preview || display.phase == .listening
+        return ZStack {
+            if recording || display.phase == .starting {
+                if style == .minimal {
+                    Text(display.preview ? "0:00" : display.elapsed)
+                        .font(.system(size: 13, weight: .medium)).monospacedDigit()
+                } else {
+                    TimelineView(.animation(minimumInterval: 1 / 60, paused: reduceMotion)) { context in
+                        let t = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate
+                        let value = display.preview ? (reduceMotion ? 0.5 : 0.42 + 0.27 * sin(t * 3.1)) : display.level
+                        dockedWave(time: t, energy: value)
+                    }
+                }
+            } else {
+                HStack(spacing: 7) {
+                    ProgressView().controlSize(.mini)
+                    Text(display.status).font(.system(size: 11, weight: .medium)).lineLimit(1)
+                }
+            }
+        }
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(display.preview ? "Recording preview" : display.status)
+        .accessibilityValue(display.elapsed)
+        .overlay(alignment: .leading) {
+            if !display.preview {
+                close("Discard dictation") { app.cancel() }
+                    .opacity(hovering || !recording ? 1 : 0)
+                    .allowsHitTesting(hovering || !recording)
+            }
+        }
+        .overlay(alignment: .trailing) {
+            if recording {
+                Button {
+                    if display.preview { app.preview(false) } else { app.toggle() }
+                } label: {
+                    Circle().fill(Color(red: 0.95, green: 0.235, blue: 0.25)).frame(width: 20, height: 20)
+                        .overlay(RoundedRectangle(cornerRadius: 1.9).fill(.white).frame(width: 8, height: 8))
+                        .frame(width: 26, height: 30).contentShape(Rectangle())
+                }
+                .help(display.preview ? "End preview" : "Stop and transcribe · " + display.elapsed)
+                .accessibilityLabel(display.preview ? "End preview" : "Stop and transcribe")
+            }
+        }
+    }
+
+    private func dockedWave(time: Double, energy: Double) -> some View {
+        let level = min(max(energy, 0), 1)
+        return HStack(spacing: 2.5) {
+            ForEach(0..<9, id: \.self) { index in
+                let distance = abs(Double(index - 4)) / 4
+                let ripple = 0.60 + 0.40 * sin(time * 8.4 + Double(index) * 1.15)
+                let height = 3.7 + (1 - distance * 0.76) * (3 + ripple * 13) * level
+                let meter = style == .meter
+                Capsule().fill(Color.white.opacity(meter && level * 9 < Double(index + 1) ? 0.28 : 1))
+                    .frame(width: 3, height: meter ? Double(5 + index) : height)
+            }
+        }
+        .frame(height: 23)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.095), value: display.level)
     }
 
     private func close(_ name: String, action: @escaping () -> Void) -> some View {
@@ -267,8 +333,8 @@ struct RecordingBadge: View {
 
     static func hiddenTransform(_ height: CGFloat) -> CATransform3D {
         // Start inside the camera housing. The top stays behind the clip edge.
-        let above = CATransform3DMakeTranslation(0, height + 1, 0)
-        return CATransform3DScale(above, 0.84, 0.94, 1)
+        // Keep width fixed for every frame so there is never a bright seam.
+        CATransform3DMakeTranslation(0, height + 1, 0)
     }
 
     private func slide(_ panel: NSPanel, entering: Bool, reversing: Bool) {
@@ -279,9 +345,10 @@ struct RecordingBadge: View {
         let glide = CABasicAnimation(keyPath: "transform")
         glide.fromValue = NSValue(caTransform3D: from)
         glide.toValue = NSValue(caTransform3D: end)
-        glide.duration = entering ? 0.385 : 0.225
-        glide.timingFunction = entering ? CAMediaTimingFunction(controlPoints: 0.20, 0.80, 0.18, 1) :
-            CAMediaTimingFunction(controlPoints: 0.36, 0, 0.7, 0.55)
+        let travel = min(1, abs(from.m42 - end.m42) / hidden.m42)
+        glide.duration = (entering ? 0.335 : 0.218) * max(0.36, sqrt(travel))
+        glide.timingFunction = entering ? CAMediaTimingFunction(controlPoints: 0.28, 0.05, 0.16, 1) :
+            CAMediaTimingFunction(controlPoints: 0.38, 0, 0.62, 1)
         glide.fillMode = .both
         glide.isRemovedOnCompletion = entering
         layer.add(glide, forKey: motionKey)

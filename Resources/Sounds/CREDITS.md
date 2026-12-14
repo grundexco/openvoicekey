@@ -1,13 +1,12 @@
 # OpenVoiceKey sound effects
 
-The key contacts use individual recordings 003, 007, 008, 012 and 020 from
-[Keyboard Soundpack #1](https://opengameart.org/content/keyboard-soundpack-1-typing-and-single-keystrokes)
-by unicaegames, released under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
-The originals are mono 44.1 kHz recordings. OpenVoiceKey trims, filters,
-retunes and layers them with synthesized resonances and stereo reflections.
-The six finished cues are bundled as 48 kHz, 24-bit stereo PCM.
+Felt and Glass are original synthesized cues released under the project’s
+MIT license. The twelve 48 kHz, 24-bit stereo PCM files contain no samples
+from recordings or third-party sound packs.
 
-To regenerate the masters from the original ZIP, run
-`python3 Scripts/render_sounds.py /path/to/pack.zip` with NumPy installed.
-The renderer checks the source digest. Builds and playback require no network
-access for these sounds.
+Felt models a damped key press with a soft surface and a lighter return.
+Glass uses a pair of pitched resonances and a longer decay. Both use a
+rounded attack, short stereo reflections and a tapered release.
+
+Run `python3 Scripts/render_sounds.py` with NumPy to reproduce the masters.
+Building and playing the bundled sounds needs neither Python nor a network.

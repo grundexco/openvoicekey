@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0 · Mac preview (unreleased)
+
+- Find the waveform in the right-hand menu bar. Open Sounds, Indicator or shortcut settings directly from its menu. Keep the Dock icon available when macOS gives the menu item no visible slot.
+- Fit a fixed-width black recording panel to the Mac camera housing, with a centered white waveform, a red stop control and a discard button on hover.
+- Choose between Felt and Glass in Sounds. Twelve original cues replace the recorded key samples. Existing volume and mute preferences carry over.
+- Separate local development and release identifiers, and keep automated menu tests out of the system menu bar.
+
 ## 0.7.0 · Mac preview (unreleased)
 
 - Switch apps while speaking and stop in the field you want to fill. Briefly retry when a returning browser has yet to expose the cursor.

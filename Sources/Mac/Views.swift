@@ -908,6 +908,12 @@ struct MainView: View {
         case .sound:
             VStack(alignment: .leading, spacing: 14) {
                 Toggle("Play dictation sounds", isOn: app.binding(\.sound.enabled)).toggleStyle(.switch)
+                Picker("Sound", selection: app.binding(\.sound.profile)) {
+                    ForEach(SoundProfile.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.segmented)
+                    .onChange(of: app.settings.sound.profile) { _, _ in
+                        if app.idle { app.play(.down) }
+                    }
                 HStack(spacing: 12) {
                     Image(systemName: "speaker")
                     Slider(value: app.binding(\.sound.volume), in: 0...1, onEditingChanged: { active in
@@ -939,7 +945,9 @@ struct MainView: View {
                     }.buttonStyle(.plain).help("Preview " + cue.rawValue).accessibilityLabel("Preview " + cue.rawValue)
                 }
             }.disabled(!app.settings.sound.enabled || app.settings.sound.volume == 0)
-            Text("Recorded key sounds · 48 kHz stereo. Previewing a cue never starts the microphone.")
+            Text(app.settings.sound.profile == .felt ?
+                 "Felt uses a soft key press and a lighter rebound. Previews keep the microphone off." :
+                 "Glass uses rounded notes that rise to start and fall to stop. Previews keep the microphone off.")
                 .foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
         case .recording:
             VStack(alignment: .leading, spacing: 12) {
@@ -982,11 +990,16 @@ struct MainView: View {
                     .foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
             }.card()
             HStack {
-                Label(app.menuIconAvailable ? "Microphone icon in the menu bar" : "Menu bar item unavailable", systemImage: "mic.fill")
+                Label(app.menuIconAvailable ? "Waveform in the menu bar" : "Menu bar icon hidden", systemImage: "waveform")
                 Spacer()
+                if !app.menuIconAvailable, let url = URL(string: "x-apple.systempreferences:com.apple.ControlCenter-Settings.extension") {
+                    Button("Menu Bar Settings…") { NSWorkspace.shared.open(url) }
+                }
                 Button("Restore icon") { app.resetStatusItem?() }
             }
-            Text("Close the window to keep only the menu bar microphone. Choose Show dictation to bring the window and Dock icon back.")
+            Text(app.menuIconAvailable ?
+                 "Close the window to keep only the waveform. Choose Show dictation to bring back the Dock icon." :
+                 "Check Menu Bar → Allow in the Menu Bar for OpenVoiceKey. If absent, quit and reopen it from Finder. The Dock icon stays available while the waveform is hidden.")
                 .font(.caption).foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
         case .privacy:
             VStack(alignment: .leading, spacing: 10) {

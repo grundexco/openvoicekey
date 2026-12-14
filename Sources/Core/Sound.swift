@@ -16,10 +16,21 @@ enum Cue: String, CaseIterable, Codable {
     var filename: String { rawValue + ".wav" }
 }
 
+enum SoundProfile: String, Codable, CaseIterable {
+    case felt = "Felt", glass = "Glass"
+    func file(_ cue: Cue) -> String { (self == .felt ? "" : "Glass-") + cue.filename }
+}
+
 struct SoundOptions: Codable, Equatable {
     var enabled = true
     var volume = 0.42
     var processing = true
+    // Optional for settings saved before profiles were introduced.
+    private(set) var selectedProfile: SoundProfile?
+    var profile: SoundProfile {
+        get { selectedProfile ?? .felt }
+        set { selectedProfile = newValue }
+    }
 }
 
 extension Settings {
