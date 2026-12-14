@@ -30,5 +30,15 @@ API keys, private dictations or screenshots of unrelated work in reports.
 7. Optional cloud tests may incur charges. Use your own key and synthetic
    phrases only. Verify an invalid key shows an error without a second provider.
 
+8. Try a modifier tap, then use that modifier while typing. Only a tap should
+   trigger recording. Test Cancel in the shortcut recorder and a reserved chord.
+9. Preview each indicator style. Drag the timer, relaunch, switch displays and
+   confirm the indicator is reachable. The preview must never start capture.
+10. In a disposable test profile, verify all five outputs, including the second
+    clipboard menu actions, clipboard independence and expiration.
+11. Change models and check separate hints and system prompts. Try the local
+    editor with synthetic text if available. Check that a failed edit returns
+    the unedited transcript for review without copying or insertion.
+
 Run the package script before tagging a release. Verify the archive, checksum,
 version, bundled license and privacy defaults. Document which tests actually ran.

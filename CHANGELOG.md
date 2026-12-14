@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0 · Mac preview
+
+- Record custom shortcuts and individual modifier taps, or choose one of four presets.
+- Preview a waveform, level meter or compact timer. Position it below the notch, at six screen anchors or drag it anywhere.
+- Select review, cursor insertion, the system clipboard, an in-memory second clipboard or combined insertion and copying.
+- Set recognition hints and optional editing instructions per model. Local editing uses Apple Intelligence on supported Macs. Cloud editing requires explicit opt-in.
+- Preserve existing shortcuts, insertion preferences, dictionaries and retention choices during upgrade.
+
 ## 0.1.0 · Mac preview
 
 - Native menu bar app for Apple silicon, with a toggle shortcut and recording indicator.

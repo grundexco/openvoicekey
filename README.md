@@ -7,7 +7,7 @@
 OpenVoiceKey is an open-source menu bar app for Apple silicon Macs. Use it
 offline with Whisper or bring your own OpenAI or Google API key.
 
-[Download the Mac preview](https://github.com/grundexco/openvoicekey/releases/tag/v0.1.0) ·
+[Download the Mac preview](https://github.com/grundexco/openvoicekey/releases/tag/v0.2.0) ·
 [Build from source](#build-from-source) · [Privacy](#privacy) ·
 [Report a problem](https://github.com/grundexco/openvoicekey/issues)
 
@@ -15,7 +15,7 @@ offline with Whisper or bring your own OpenAI or Google API key.
 
 ## Get started
 
-Version 0.1.0 is an early preview for macOS 14 and later on Apple silicon.
+Version 0.2.0 is an early preview for macOS 14 and later on Apple silicon.
 The ZIP is ad hoc signed and has no Apple notarization. macOS may prevent a
 downloaded build from opening. You can also build it locally with the steps below.
 
@@ -25,8 +25,9 @@ downloaded build from opening. You can also build it locally with the steps belo
 2. Click **Start dictation**. Grant microphone access when prompted. Speak, then
    click **Stop and transcribe**. Copy the result or review it in History.
 3. In **Settings**, enable the toggle shortcut if you want to start from another app.
-   The first choice is Control–Option–Space. If it is taken, choose another.
-4. For direct insertion, turn it on in Settings and allow Accessibility access.
+   Choose one of four presets or click **Record shortcut**.
+4. For direct insertion, choose **Settings → Shortcut & output → Insert at cursor**
+   and allow Accessibility access.
    Place the cursor in an editable field with no selection. Press the shortcut
    once to start and again to finish. Closing the main window leaves the waveform
    menu in the menu bar. Use it to reopen the app or quit.
@@ -35,6 +36,35 @@ OpenVoiceKey tries to insert only when the same app, supported field, and cursor
 position can be verified. It uses the macOS Accessibility API. Apps that do
 not support direct insertion will show a copyable result instead. It never
 simulates a paste. Recordings stop after three minutes. Cancel discards the take.
+
+## Shortcuts, recording and output
+
+![Shortcut and output settings](docs/settings.png)
+
+Record a single key, a combination or a quick modifier tap. A bare key replaces
+its normal action system-wide while enabled. macOS may reserve some keys or
+combinations. If registration fails, OpenVoiceKey tries to restore your previous
+shortcut. Modifier-only shortcuts need Accessibility or Input Monitoring access.
+They use modifier events and event counts to ignore typing and clicks during a
+tap. Release within 0.6 seconds. Caps Lock and Globe can still trigger system actions.
+
+**Settings → Recording indicator** defaults to a waveform below the Mac notch
+or menu bar. Choose a level meter or compact timer, and any of six top and bottom
+positions. Use **Show preview** without starting the microphone. Drag the timer
+or waveform to save a custom location. If the display goes away, the indicator
+uses a remaining screen.
+
+| After dictation | Result |
+| --- | --- |
+| Review in OpenVoiceKey | Default. Review text before copying it. |
+| Insert at cursor | Use the shortcut to target the original text field. |
+| System clipboard | Replace the Mac clipboard for Command-V. |
+| Second clipboard | Keep one in-memory slot in OpenVoiceKey. Use the menu bar to insert, copy or clear it. Command-V is unchanged. |
+| Insert and copy | Also replace the Mac clipboard, even if insertion fails. |
+
+The second clipboard is separate from history. Clearing the matching transcript,
+expiration, replacing the slot or quitting releases it. A deliberate copy to the
+Mac clipboard leaves the slot intact.
 
 ## Choose the right level of cleanup
 
@@ -50,6 +80,26 @@ or `git hub => GitHub` for a phrase. Try the rules in the preview before recordi
 These rules run locally after recognition. The recognizer can still change
 punctuation or omit words. Light cleanup targets common English fillers.
 There is no automatic training on edits.
+
+## Model prompts
+
+![Per-model prompt options](docs/prompts.png)
+
+Choose a model, then open **Prompts**. Each local model and cloud provider
+has its own preferences. Whisper and OpenAI accept short recognition hints.
+Google offers Smart transcription with spoken edits. The local cleanup rules
+run next.
+
+**Edit with a system prompt** is optional and off by default. Add a formatting
+instruction or use an example. In local mode it uses Apple Intelligence when
+available on macOS 26 or newer with a compatible build. No cloud fallback is
+used. With a cloud provider, this sends the current transcript and editing
+instructions to the same provider in a second, potentially billable request to
+[GPT-5 mini](https://developers.openai.com/api/docs/models/gpt-5-mini) or
+[Gemini 3.5 Flash-Lite](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite).
+An empty prompt skips the edit. If editing fails, the pre-edit transcript is
+shown for review without automatic insertion or copying. Check important
+dictations before using them.
 
 ## Models
 
@@ -80,20 +130,21 @@ The model stays warm for two minutes after use.
   With a cloud provider selected, a finished recording is sent to that provider.
   Its charges and data policies apply. Cancelling after upload starts cannot
   recall data already sent.
-- Keys are stored in the Mac Keychain. Settings, dictionary, models and
+- Keys are stored in the Mac Keychain. Settings, prompts, dictionary, models and
   optional plain-text JSON history live under
   `~/Library/Application Support/OpenVoiceKey/`. The files are local and
   unencrypted by the app. System backups may include them.
 - History defaults to seven days and at most 500 transcripts. Choose Off, 1,
   7 or 30 days. Expiration runs at launch, on wake, when saving, and every
   15 minutes while open. Off clears saved history and keeps the latest result
-  in memory until replaced, dismissed or quit.
-- Only a deliberate **Copy** writes to the system clipboard. Other applications
-  and clipboard managers may read or retain copied text.
+  and any second clipboard result in memory until replaced, cleared or quit.
+- Only **Copy**, **System clipboard** and **Insert and copy** write the Mac
+  clipboard. Other applications, clipboard managers and synced devices may
+  retain copies even after history is cleared.
 
 ## Build from source
 
-Use Xcode with its command line tools and CMake on Apple silicon.
+Use Xcode with its command line tools and CMake on Apple silicon. Build with Xcode 26 or newer to include Apple Intelligence editing.
 
 ```sh
 git clone https://github.com/grundexco/openvoicekey.git
@@ -110,7 +161,7 @@ source, verifies its checksum, and links it into the Swift app. Models are separ
 | --- | --- |
 | `bash Scripts/test.sh` | Cleanup, retention, session ordering, cloud request fixtures, simulated key events and audio conversion |
 | `bash Scripts/integration.sh` | Downloads Base English into `.build` and transcribes synthetic macOS speech twice |
-| `bash Scripts/smoke.sh` | Runs the built app with isolated test data, renders each page and checks transcription, dictionary, menu and deletion |
+| `bash Scripts/smoke.sh` | Runs the built app with isolated test data, renders each page and indicator, and checks simulated shortcut capture, isolated clipboards, transcription, dictionary, menu and deletion |
 | `bash Scripts/package.sh` | Rebuilds, runs the app test, packages a ZIP with a SHA-256 checksum and launches the extracted copy |
 
 The tests use generated speech and never request microphone or Accessibility
