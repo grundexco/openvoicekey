@@ -61,5 +61,11 @@ API keys, private dictations or screenshots of unrelated work in reports.
     for a smooth reveal with no grip, no jump on a single click and no stale
     dismissal. Drag to a custom location and check that the grip returns.
 
+18. Check the key in light and dark mode with increased contrast and Reduce Motion.
+    Use Tab to reach the controls and Escape to cancel. Check text selection and
+    VoiceOver labels for the key, timer, transcript and sound previews.
+19. Compare the key press and release on laptop speakers and headphones. Listen
+    for abrupt cuts and verify that a fast result leaves room for the release.
+
 Run the package script before tagging a release. Verify the archive, checksum,
 version, bundled license and privacy defaults. Document which tests actually ran.

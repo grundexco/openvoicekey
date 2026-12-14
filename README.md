@@ -15,7 +15,8 @@ offline with Whisper or bring your own OpenAI or Google API key.
 
 ## Get started
 
-Version 0.4.0 is an early preview for macOS 14 and later on Apple silicon.
+The Mac preview requires macOS 14 or later on Apple silicon.
+The download above is 0.4.0. The screenshots show the 0.5.0 development build.
 The ZIP is ad hoc signed and has no Apple notarization. macOS may prevent a
 downloaded build from opening. You can also build it locally with the steps below.
 
@@ -93,11 +94,14 @@ Mac clipboard leaves the slot intact.
 
 ## Sound feedback
 
-Start and stop have distinct mechanical key sounds. A quiet processing cue
-plays once if work takes longer than 650 ms. Completion, errors and cancellation
-each have their own sound. The app generates all six locally. Use the speaker
-on **Dictate** to mute them or **Sounds** to adjust volume, disable
-the processing cue or preview individual sounds without using the microphone.
+A heavier key press starts dictation and a lighter release ends it. A quiet
+double tap plays once if processing takes longer than 650 ms. Completion, errors
+and cancellation each have their own sound. The six 48 kHz stereo cues use
+[recorded keystrokes and synthesized resonances](Resources/Sounds/CREDITS.md).
+They ship inside the app and play offline.
+
+Use the speaker on **Dictate** to mute feedback. In **Sounds** you can adjust
+the volume, turn off the processing cue or preview each sound with the mic off.
 
 ![Sound volume and previews](docs/sounds.png)
 
@@ -213,7 +217,8 @@ source, verifies its checksum, and links it into the Swift app. Models are separ
 | `bash Scripts/test.sh` | Cleanup, retention, session ordering, cloud request fixtures, simulated key events, sound decoding, cue timing and audio conversion |
 | `bash Scripts/integration.sh` | Downloads Base English into `.build` and transcribes synthetic macOS speech twice |
 | `bash Scripts/smoke.sh` | Runs the built app with isolated test data, renders each page and indicator, and checks the Dock and status item configuration, a two-tap Right Option session, permission fixtures, offscreen notch transitions, local OCR on generated text, isolated clipboards, transcription, dictionary, menu and deletion |
-| `bash Scripts/package.sh` | Rebuilds, runs the app test, packages a ZIP with a SHA-256 checksum and launches the extracted copy |
+| `bash Scripts/smoke.sh --render-states` | Adds 22 synthetic states at two window sizes in light and dark mode under `.build/smoke` |
+| `bash Scripts/package.sh` | Rebuilds, runs the app test, packages a ZIP with a SHA-256 checksum, verifies the icon and six sounds and launches the extracted copy |
 
 The tests use generated speech and never request microphone or Accessibility
 access. Run the app tests from an interactive Mac desktop. After source changes,

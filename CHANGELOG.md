@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0 · Mac preview (unreleased)
+
+- Add the M1 Classic app icon and a matching key on Dictate. The key lights up during capture and goes dark when processing begins.
+- Group local models in one list, keep cloud costs visible and put recovery steps beside the selectable transcript.
+- Add six bundled stereo cues made from recorded keystrokes. Let the release finish before a fast completion, and play a quieter processing cue only on slower runs.
+- Check all five output choices with isolated clipboards. Verify the icon and sound files in the extracted app and render 22 synthetic states at two sizes in both appearances.
+
 ## 0.4.0 · Mac preview
 
 - Guide first launch and upgrades through microphone, model, shortcut and text insertion checks. Keep every page in one sidebar.
