@@ -12,15 +12,25 @@ testdir="$(mktemp -d "$PWD/.build/package.XXXXXX")"
 mkdir -p "$testdir/dist" "$testdir/.build/smoke/Models"
 ditto -x -k "dist/$archive" "$testdir/dist"
 unpacked="$testdir/dist/OpenVoiceKey.app"
+retire_test_bundle() {
+  rm -f "$testdir/.build/smoke/sample.wav" "$testdir/.build/smoke/Models/ggml-base.en.bin"
+  # Renaming the bundle alone leaves it registered by file identity.
+  if [[ -d "$unpacked/Contents" && ! -e "$testdir/verified-contents" ]]; then
+    mv "$unpacked/Contents" "$testdir/verified-contents"
+    rmdir "$unpacked"
+  fi
+}
+trap retire_test_bundle EXIT
 codesign --verify --strict "$unpacked"
 cmp Resources/OpenVoiceKey.icns "$unpacked/Contents/Resources/OpenVoiceKey.icns"
 for asset in Resources/Sounds/{Start,Stop,Processing,Done,Error,Cancel}.wav; do
   cmp "$asset" "$unpacked/Contents/$asset"
 done
 ln .build/smoke/Models/ggml-base.en.bin "$testdir/.build/smoke/Models/"
-trap 'rm -f "$testdir/.build/smoke/sample.wav" "$testdir/.build/smoke/Models/ggml-base.en.bin"' EXIT
 /usr/bin/say -o "$testdir/.build/smoke/sample.wav" --file-format=WAVE --data-format=LEI16@16000 'The blue bird is sitting by the window.'
-open -g -n -W --stdout "$testdir/result.log" --stderr "$testdir/errors.log" "$unpacked" --args --self-test
+# A Launch Services registration for this temporary copy can redirect a
+# later macOS Quit & Reopen. Run its real entry point and retire the bundle.
+"$unpacked/Contents/MacOS/OpenVoiceKey" --self-test > "$testdir/result.log" 2> "$testdir/errors.log"
 cat "$testdir/errors.log" "$testdir/result.log"
 grep -q 'PASS · app entry' "$testdir/result.log"
 echo "Verified dist/$archive"

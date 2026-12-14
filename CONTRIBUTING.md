@@ -23,15 +23,18 @@ API keys, private dictations or screenshots of unrelated work in reports.
 4. Switch apps or move the cursor before recognition finishes. Confirm that
    the wrong field receives no text. Verify normal dictation leaves clipboard
    contents unchanged. Test a selection and a blank secure field with fake text.
-5. Cancel during recording and transcription. Disconnect the microphone and
-   sleep the Mac during a take. The next dictation should still work.
+5. Press Esc once or hold it and confirm recording continues. Press twice
+   within two seconds while recording and again during transcription. Verify
+   no delivery or history entry. Test Escape in another app after the take.
+   Disconnect the microphone and sleep the Mac during a take.
+   The next dictation should still work.
 6. Turn history off and restart. Check that transcripts are gone. Disconnect
    the network and confirm an installed model still works.
 7. Optional cloud tests may incur charges. Use your own key and synthetic
    phrases only. Verify an invalid key shows an error without a second provider.
 8. Try a modifier tap, then use that modifier while typing. Only a tap should
    trigger recording. Test Cancel in the shortcut recorder and a reserved chord.
-9. Preview each indicator style. Drag the timer, relaunch, switch displays and
+9. Preview each indicator style. Select Custom, drag the timer, relaunch, switch displays and
    confirm the indicator is reachable. The preview must never start capture.
 10. In a disposable test profile, verify all five outputs, including the second
     clipboard menu actions, clipboard independence and expiration.
@@ -59,7 +62,7 @@ API keys, private dictations or screenshots of unrelated work in reports.
     only with content you intend to share.
 17. Preview the top indicator, stop and immediately restart the preview. Check
     for a smooth reveal with no grip, no jump on a single click and no stale
-    dismissal. Drag to a custom location and check that the grip returns.
+    dismissal. Check that only Custom preview can be dragged. Try a side Dock, Reduce Motion and Reduce Transparency.
 
 18. Check the key in light and dark mode with increased contrast and Reduce Motion.
     Use Tab to reach the controls and Escape to cancel. Check text selection and
@@ -72,6 +75,11 @@ API keys, private dictations or screenshots of unrelated work in reports.
     existing grant, an app missing from the list and Quit & Reopen. Confirm
     Show in Finder selects the running build. Tap twice inside the app, then
     twice in Finder. Only the second pair should verify global access.
+
+21. Test insertion in TextEdit and a web editor. Verify that the original
+    field keeps focus, that a new clipboard copy wins during a temporary
+    paste, and that no direct write is duplicated. Disable the ⌘V fallback
+    and check that the indicator offers Copy when direct insertion fails.
 
 Run the package script before tagging a release. Verify the archive, checksum,
 version, bundled license and privacy defaults. Document which tests actually ran.

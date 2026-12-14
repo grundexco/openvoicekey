@@ -91,8 +91,12 @@ enum InputMonitoring {
         _ = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
     }
 
-    static func appItem() -> NSItemProvider {
-        NSItemProvider(object: Bundle.main.bundleURL as NSURL)
+    // Offer a reference to the running app, never an exported copy in a
+    // temporary SwiftUI drag directory that macOS might register separately.
+    static func appItem() -> NSPasteboardItem {
+        let item = NSPasteboardItem()
+        item.setString(Bundle.main.bundleURL.absoluteString, forType: .fileURL)
+        return item
     }
 
     static func openSettings(open: (URL) -> Bool) -> Bool {
@@ -128,7 +132,7 @@ final class Shortcut {
     static let labels = ["⌃ ⌥ Space", "⌃ ⇧ Space", "⌘ ⇧ Return", "⌃ ⌥ D"]
     private static let choices = [(kVK_Space, controlKey | optionKey), (kVK_Space, controlKey | shiftKey),
                            (kVK_Return, cmdKey | shiftKey), (kVK_ANSI_D, controlKey | optionKey)]
-    private var localFlags: Any?
+    private var localMonitor: Any?
     private var eventTap: CFMachPort?
     private var eventSource: CFRunLoopSource?
     private(set) var scope = ShortcutScope.off
@@ -140,7 +144,27 @@ final class Shortcut {
     private var handler: EventHandlerRef?
     private var held = false
     private var generation: UInt32 = 0
-    private let signature: OSType = 0x4F564B59
+    // A transient Escape key and the configured toggle may have the same
+    // generation. Distinct signatures keep Carbon events routed separately.
+    private let signature: OSType
+    init(forCancellation: Bool = false) {
+        signature = forCancellation ? 0x4F564B43 : 0x4F564B59
+    }
+    static let escape = KeyChord(code: UInt32(kVK_Escape), modifiers: 0, label: "Esc")
+
+    func watchEscape(inAppOnly: Bool) {
+        if !inAppOnly, (try? register(Self.escape)) != nil { return }
+        // A conflicting system binding must not prevent local cancellation.
+        // Self-tests also take this route and never register a global key.
+        disable()
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+            guard let self, event.keyCode == UInt16(kVK_Escape),
+                  event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return event }
+            if !event.isARepeat { self.receive(pressed: event.type == .keyDown) }
+            return nil
+        }
+        if localMonitor != nil { scope = .local }
+    }
     var action: (() -> Void)?
 
     static func chord(for settings: Settings) -> KeyChord? {
@@ -230,12 +254,12 @@ final class Shortcut {
                 removeTap()
             }
         }
-        localFlags = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
             let key = self?.tap.receive(event)
             self?.deliverModifier(key)
             return event
         }
-        guard localFlags != nil else { throw Problem("Couldn’t listen for modifier taps. Try another shortcut.") }
+        guard localMonitor != nil else { throw Problem("Couldn’t listen for modifier taps. Try another shortcut.") }
         scope = .local
     }
 
@@ -287,9 +311,9 @@ final class Shortcut {
     }
 
     func disable() {
-        if let localFlags { NSEvent.removeMonitor(localFlags) }
+        if let localMonitor { NSEvent.removeMonitor(localMonitor) }
         removeTap()
-        localFlags = nil
+        localMonitor = nil
         listeningFor = nil
         scope = .off
         tap = ModifierTap()
@@ -305,10 +329,12 @@ final class Shortcut {
     }
 }
 
-@MainActor struct InsertionTarget {
-    private let pid: pid_t
-    private let element: AXUIElement
-    private let offset: CFIndex
+// Only the requested transcript goes to the target. Never read field contents.
+private struct Cursor {
+    let pid: pid_t
+    let element: AXUIElement
+    let offset: CFIndex
+    let writable: Bool
 
     private static func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
         var result: CFTypeRef?
@@ -316,34 +342,152 @@ final class Shortcut {
         return result
     }
 
-    // Query only focus metadata. Never read text, selections, window titles or screen contents.
-    static func current() -> InsertionTarget? {
+    @MainActor static func current() -> Self? {
         guard AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
               let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
               pid != ProcessInfo.processInfo.processIdentifier else { return nil }
         let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.18)
+        AXUIElementSetMessagingTimeout(app, 0.20)
         guard let focused = attribute(app, kAXFocusedUIElementAttribute),
               CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
         let field = focused as! AXUIElement
-        AXUIElementSetMessagingTimeout(field, 0.18)
-        var writable = DarwinBoolean(false)
-        guard let role = attribute(field, kAXRoleAttribute) as? String,
-              [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role),
-              attribute(field, kAXSubroleAttribute) as? String != kAXSecureTextFieldSubrole,
-              attribute(field, "AXProtectedContent") as? Bool != true,
-              AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &writable) == .success,
-              writable.boolValue, let range = attribute(field, kAXSelectedTextRangeAttribute),
+        AXUIElementSetMessagingTimeout(field, 0.20)
+        var owner: pid_t = 0
+        guard AXUIElementGetPid(field, &owner) == .success, owner == pid,
+              let role = attribute(field, kAXRoleAttribute) as? String,
+              let range = attribute(field, kAXSelectedTextRangeAttribute),
               CFGetTypeID(range) == AXValueGetTypeID() else { return nil }
         var selection = CFRange()
         guard AXValueGetValue(range as! AXValue, .cfRange, &selection),
-              selection.length == 0, selection.location >= 0 else { return nil }
-        return Self(pid: pid, element: field, offset: selection.location)
+              InsertionTarget.accepts(role: role, subrole: attribute(field, kAXSubroleAttribute) as? String,
+                protected: attribute(field, "AXProtectedContent") as? Bool == true,
+                disabled: attribute(field, kAXEnabledAttribute) as? Bool == false,
+                editable: attribute(field, "AXEditable") as? Bool, selection: selection)
+        else { return nil }
+        var writable = DarwinBoolean(false)
+        let direct = AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &writable) == .success && writable.boolValue
+        return Self(pid: pid, element: field, offset: selection.location, writable: direct)
     }
 
-    func insert(_ text: String) -> Bool {
-        guard let now = Self.current(), pid == now.pid, offset == now.offset,
-              CFEqual(element, now.element), !IsSecureEventInputEnabled() else { return false }
-        return AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString) == .success
+    @MainActor func matches() -> Bool {
+        guard let now = Self.current(), now.pid == pid, CFEqual(now.element, element), now.offset == offset else { return false }
+        return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid && !IsSecureEventInputEnabled()
+    }
+}
+
+@MainActor struct InsertionTarget {
+    enum Outcome { case inserted, pasteSent, blocked }
+    var matches: () -> Bool
+    var direct: (String) -> AXError
+    var paste: () -> Bool
+
+    static func accepts(role: String, subrole: String?, protected: Bool, disabled: Bool,
+                        editable: Bool?, selection: CFRange) -> Bool {
+        guard !protected, !disabled, editable != false, selection.location >= 0, selection.length == 0,
+              subrole != kAXSecureTextFieldSubrole, subrole?.localizedCaseInsensitiveContains("secure") != true else { return false }
+        return [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole, "AXSearchField"].contains(role) ||
+            (role == "AXWebArea" && editable == true)
+    }
+
+    static func current(allowPaste: Bool = true) -> Self? {
+        guard let cursor = Cursor.current(), cursor.writable || allowPaste else { return nil }
+        return Self(matches: { cursor.matches() }, direct: { text in
+            guard cursor.writable else { return .attributeUnsupported }
+            return AXUIElementSetAttributeValue(cursor.element, kAXSelectedTextAttribute as CFString, text as CFString)
+        }, paste: {
+            guard !IsSecureEventInputEnabled(), CGPreflightPostEventAccess(),
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == cursor.pid,
+                  let source = CGEventSource(stateID: .privateState),
+                  let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
+                  let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) else { return false }
+            down.flags = .maskCommand
+            up.flags = .maskCommand
+            down.postToPid(cursor.pid)
+            up.postToPid(cursor.pid)
+            return true
+        })
+    }
+
+    func insert(_ text: String, fallback: Bool, board: NSPasteboard, copiedAt: Int? = nil) -> Outcome {
+        guard !text.isEmpty, matches() else { return .blocked }
+        switch direct(text) {
+        case .success: return .inserted
+        case .attributeUnsupported, .notImplemented: break
+        default: return .blocked // A timeout can mean the write happened. Never double-insert.
+        }
+        guard fallback, matches() else { return .blocked }
+        if let copiedAt {
+            guard board.changeCount == copiedAt else { return .blocked }
+            return paste() ? .pasteSent : .blocked
+        }
+        guard let temporary = TemporaryPaste(board, text: text) else { return .blocked }
+        guard matches(), temporary.current, paste() else {
+            temporary.restore()
+            return .blocked
+        }
+        temporary.restoreAfterPaste()
+        return .pasteSent
+    }
+}
+
+// Short-lived in-memory backup, never persisted. Refuse concealed, promised,
+// oversized or unreadable clipboards instead of destroying their contents.
+@MainActor final class TemporaryPaste {
+    private static var active: TemporaryPaste?
+    private let board: NSPasteboard
+    private var previous = [NSPasteboardItem]()
+    private var change = -1
+    var current: Bool { change == board.changeCount }
+
+    init?(_ board: NSPasteboard, text: String) {
+        guard Self.active == nil else { return nil }
+        self.board = board
+        let original = board.changeCount
+        var remaining = 4 * 1024 * 1024
+        #if compiler(>=6.1)
+        if #available(macOS 15.4, *), board.accessBehavior == .alwaysDeny { return nil }
+        #endif
+        guard let items = board.pasteboardItems, items.count <= 16,
+              !items.isEmpty || board.types?.isEmpty == true else { return nil }
+        for item in items {
+            let saved = NSPasteboardItem()
+            guard !item.types.isEmpty, item.types.allSatisfy({ type in
+                let name = type.rawValue.lowercased()
+                return !["concealed", "transient", "promis", "password", "file-url", "autogenerated"].contains(where: name.contains)
+            }) else { return nil }
+            for type in item.types {
+                guard let data = item.data(forType: type), data.count <= remaining, saved.setData(data, forType: type) else { return nil }
+                remaining -= data.count
+            }
+            previous.append(saved)
+        }
+        let item = NSPasteboardItem()
+        guard item.setString(text, forType: .string),
+              item.setData(Data(), forType: .init("org.nspasteboard.TransientType")),
+              board.changeCount == original else { return nil }
+        change = board.prepareForNewContents(with: .currentHostOnly)
+        guard board.writeObjects([item]) else { restore(); return nil }
+        change = board.changeCount
+    }
+
+    func restoreAfterPaste() {
+        Self.active = self
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(450))
+            restore()
+        }
+    }
+
+    static func finish() { active?.restore() }
+
+    func restore() {
+        defer {
+            previous.removeAll()
+            change = -1
+            if Self.active === self { Self.active = nil }
+        }
+        guard current else { return }
+        board.prepareForNewContents(with: .currentHostOnly)
+        if !previous.isEmpty { _ = board.writeObjects(previous) }
     }
 }

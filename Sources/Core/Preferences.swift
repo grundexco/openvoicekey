@@ -12,7 +12,7 @@ enum Destination: String, Codable, CaseIterable {
     var detail: String {
         switch self {
         case .review: return "Show the finished text for review without changing either clipboard."
-        case .cursor: return "Use the shortcut to insert at the original cursor. If it moves, review the text here."
+        case .cursor: return "Use the shortcut to insert where you started. If the cursor moves, choose Copy on the indicator."
         case .clipboard: return "Replace the Mac clipboard after each dictation. Paste with ⌘V. Clipboard managers and other devices may receive it."
         case .secondary: return "Keep one result in memory until replaced, cleared, expired or quit. Insert it from the menu bar or copy it manually. ⌘V is unchanged."
         case .both: return "Replace the Mac clipboard even if direct insertion fails. Clipboard managers and other devices may receive it."
@@ -31,18 +31,13 @@ enum BadgeStyle: String, CaseIterable, Codable {
 
 struct IndicatorOptions: Codable, Equatable {
     var position = BadgePosition.notch
-    var showsDragHandle: Bool {
-        switch position {
-        case .notch, .topLeft, .top, .topRight: return false
-        case .bottomLeft, .bottom, .bottomRight, .custom: return true
-        }
-    }
+    func canDrag(preview: Bool) -> Bool { preview && position == .custom }
     var style = BadgeStyle.waveform
     var x = 0.5
     var y = 0.5
     var displayID: UInt32?
 
-    func origin(size: CGSize, visible: CGRect, safeTop: CGFloat) -> CGPoint {
+    func origin(size: CGSize, visible: CGRect, safeTop: CGFloat, notchCenter: CGFloat? = nil) -> CGPoint {
         let inset: CGFloat = 16
         let dx = max(0, visible.width - size.width)
         let dy = max(0, visible.height - size.height)
@@ -52,7 +47,7 @@ struct IndicatorOptions: Codable, Equatable {
         let high = bottom + max(0, dy - inset)
         let low = bottom + min(inset, dy)
         switch position {
-        case .notch: return CGPoint(x: middle, y: max(bottom, safeTop - size.height))
+        case .notch: return CGPoint(x: notchCenter.map { $0 - size.width / 2 } ?? middle, y: max(bottom, safeTop - size.height))
         case .topLeft: return CGPoint(x: left + min(inset, dx), y: high)
         case .top: return CGPoint(x: middle, y: high)
         case .topRight: return CGPoint(x: left + max(0, dx - inset), y: high)
@@ -103,6 +98,10 @@ extension Settings {
     var output: Destination {
         get { destination ?? (autoInsert ? .cursor : .review) }
         set { destination = newValue; autoInsert = newValue.inserts }
+    }
+    var pasteFallback: Bool {
+        get { allowPasteFallback ?? true }
+        set { allowPasteFallback = newValue }
     }
     var badge: IndicatorOptions {
         get { indicator ?? IndicatorOptions() }

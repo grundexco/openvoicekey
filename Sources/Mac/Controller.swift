@@ -23,10 +23,32 @@ enum PreferencesPage: String, CaseIterable {
     case shortcut = "Shortcut", recording = "Indicator", sound = "Sounds", privacy = "Privacy"
 }
 
+enum BadgeMessage: Equatable {
+    case review, copy, copied, attention, failed
+    var title: String {
+        switch self {
+        case .review: return "Review ready"
+        case .copy: return "Text ready"
+        case .copied: return "Copied · ⌘V"
+        case .attention: return "Check result"
+        case .failed: return "Dictation failed"
+        }
+    }
+}
+
 @MainActor final class Controller: ObservableObject {
     let store: Store
     let engine = LocalEngine()
     let shortcut = Shortcut()
+    private let escape = Shortcut(forCancellation: true)
+    private var escapeTimer: Task<Void, Never>?
+    @Published private(set) var escapeDeadline: ContinuousClock.Instant?
+    var confirmingCancel: Bool { escapeDeadline != nil }
+    private var escapeIsToggle: Bool {
+        guard scope != .off, let key = Shortcut.chord(for: settings) else { return false }
+        return key.code == Shortcut.escape.code && key.modifiers == 0
+    }
+    var escapeAcrossApps: Bool { escape.scope == .global || (escapeIsToggle && scope == .global) }
     let spelling = WindowSpelling()
     private var oneTimeNames: [String] = []
     @Published private(set) var micAccess: AVAuthorizationStatus = .notDetermined
@@ -35,7 +57,7 @@ enum PreferencesPage: String, CaseIterable {
     @Published private(set) var verifiedShortcut = false
     @Published private(set) var cursorTest: Bool?
     @Published private(set) var hasCloudKey = false
-    private var accessRequested = false
+    @Published private(set) var accessRequested = false
     var canRecord: Bool { micAccess == .authorized && ready }
     var setupReady: Bool {
         canRecord && (!settings.output.inserts || (insertionAllowed && scope == .global))
@@ -92,6 +114,10 @@ enum PreferencesPage: String, CaseIterable {
     @Published private(set) var recovery: (title: String, detail: String)?
     @Published var error = ""
     var onChange: (() -> Void)?
+    var onMeter: ((String, Double) -> Void)?
+    @Published private(set) var badgeMessage: BadgeMessage?
+    private var messageTimer: Task<Void, Never>?
+    private var fixtureTarget: InsertionTarget?
     var showWindow: (() -> Void)?
     var idle: Bool { session.phase == .idle }
     var local: SpeechModel? { catalog.models.first { $0.id == settings.localID } }
@@ -129,8 +155,10 @@ enum PreferencesPage: String, CaseIterable {
                    !NSApp.isActive, self.scope == .global {
                     // Read cursor metadata only in the explicitly requested key test.
                     // Never insert text, change clipboards or retain a field reference.
-                    self.cursorTest = InsertionTarget.current() != nil
+                    self.cursorTest = InsertionTarget.current(allowPaste: self.settings.pasteFallback) != nil
                 }
+            } else if self.escapeIsToggle && !self.idle {
+                self.pressEscape()
             } else { self.toggle(fromShortcut: true) }
         }
         if !testing {
@@ -178,9 +206,11 @@ enum PreferencesPage: String, CaseIterable {
     }
 
     private func privacyPane(_ name: String) {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_" + name) {
-            NSWorkspace.shared.open(url)
+        for pane in ["com.apple.settings.PrivacySecurity.extension", "com.apple.preference.security"] {
+            if let url = URL(string: "x-apple.systempreferences:" + pane + "?Privacy_" + name),
+               NSWorkspace.shared.open(url) { return }
         }
+        error = "Open System Settings → Privacy & Security → " + name + "."
     }
 
     func requestMicrophone() {
@@ -201,6 +231,7 @@ enum PreferencesPage: String, CaseIterable {
 
     func requestInsertion() {
         guard !testing, idle else { return }
+        if settings.output.inserts { page = .setup }
         if !accessRequested && !AXIsProcessTrusted() {
             accessRequested = true
             _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
@@ -258,7 +289,7 @@ enum PreferencesPage: String, CaseIterable {
     }
 
     func revealApplication() {
-        guard !testing, page == .shortcutGuide else { return }
+        guard !testing, page == .shortcutGuide || page == .setup else { return }
         NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
     }
 
@@ -381,11 +412,13 @@ enum PreferencesPage: String, CaseIterable {
 
     func preview(_ shown: Bool) {
         guard idle, previewing != shown else { return }
+        if shown { dismissMessage() }
         previewing = shown
         onChange?()
     }
 
     func moveBadge(frame: CGRect, visible: CGRect, display: UInt32?) {
+        guard idle, settings.badge.canDrag(preview: previewing) else { return }
         var next = settings
         next.badge.place(frame, in: visible, display: display)
         save(next)
@@ -420,7 +453,7 @@ enum PreferencesPage: String, CaseIterable {
     func prune() {
         do {
             history = try store.keep(history, days: settings.retention)
-            if let previous = last, !history.contains(previous) { last = nil }
+            if let previous = last, !history.contains(previous) { last = nil; recovery = nil; dismissMessage() }
             if let saved = secondary, !history.contains(saved) { secondary = nil }
         } catch { self.error = "Couldn’t expire old transcripts. Check the local storage folder." }
     }
@@ -428,14 +461,14 @@ enum PreferencesPage: String, CaseIterable {
     func clear(_ id: UUID? = nil) {
         do {
             history = try store.keep(id == nil ? [] : history.filter { $0.id != id }, days: settings.retention)
-            if id == nil || last?.id == id { last = nil; recovery = nil }
+            if id == nil || last?.id == id { last = nil; recovery = nil; dismissMessage() }
             if id == nil || secondary?.id == id { secondary = nil }
             notice = id == nil ? "History cleared." : "Transcript deleted."
         } catch { self.error = "Couldn’t delete that history." }
         onChange?()
     }
 
-    // Only the explicit system clipboard output and a deliberate Copy can call this.
+    // Persistent clipboard writes are explicit. Compatibility paste has its own temporary transaction.
     private func writeClipboard(_ entry: Entry) -> Bool {
         let board: NSPasteboard
         if testing {
@@ -460,7 +493,7 @@ enum PreferencesPage: String, CaseIterable {
 
     func insertSecondary() {
         guard let secondary, idle, !testing else { return }
-        if InsertionTarget.current()?.insert(secondary.text) == true {
+        if InsertionTarget.current(allowPaste: false)?.insert(secondary.text, fallback: false, board: .general) == .inserted {
             notice = "Inserted from the second clipboard."
         } else {
             page = .dictate
@@ -530,6 +563,46 @@ enum PreferencesPage: String, CaseIterable {
         }
     }
 
+    private func listenForEscape(_ id: UUID) {
+        guard !escapeIsToggle else { return }
+        escape.action = { [weak self] in
+            guard let self, self.session.token == id else { return }
+            self.pressEscape()
+        }
+        escape.watchEscape(inAppOnly: testing)
+    }
+
+    private func pressEscape() {
+        guard !idle else { return }
+        let now = ContinuousClock.now
+        if let deadline = escapeDeadline, now < deadline {
+            cancel()
+            return
+        }
+        escapeTimer?.cancel()
+        let deadline = now.advanced(by: .seconds(2))
+        escapeDeadline = deadline
+        escapeTimer = Task { [weak self] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard let self, self.escapeDeadline == deadline else { return }
+            self.clearConfirmation()
+            self.onChange?()
+        }
+        onChange?()
+    }
+
+    private func clearConfirmation() {
+        escapeTimer?.cancel()
+        escapeTimer = nil
+        escapeDeadline = nil
+    }
+
+    private func releaseEscape() {
+        clearConfirmation()
+        escape.disable()
+        escape.action = nil
+    }
+
     func toggle(fromShortcut: Bool = false) {
         switch phase {
         case .starting: cancel()
@@ -538,6 +611,7 @@ enum PreferencesPage: String, CaseIterable {
         case .idle:
             guard !capturingKey, !tryingShortcut, page != .shortcutGuide else { return }
             if testing && (testInput == nil || settings.provider != .local) { return }
+            dismissMessage()
             preview(false)
             refreshAccess()
             guard canRecord else {
@@ -549,10 +623,11 @@ enum PreferencesPage: String, CaseIterable {
             }
             if settings.setupCompleted != true && setupReady { update(\.setupCompleted, true) }
             guard let id = session.begin() else { return }
+            listenForEscape(id)
             oneTimeNames = settings.provider == .local ? spelling.consume() : []
             stopped = nil
             play(.down)
-            startedWithShortcut = fromShortcut
+            startedWithShortcut = fromShortcut || (!testing && !NSApp.isActive)
             target = nil
             notice = ""
             error = ""
@@ -560,11 +635,14 @@ enum PreferencesPage: String, CaseIterable {
             level = 0
             onChange?()
             if testing {
+                if startedWithShortcut && settings.output.inserts { target = fixtureTarget }
                 _ = session.transition(id, to: .listening)
                 onChange?()
                 return
             }
-            if fromShortcut && settings.output.inserts { target = InsertionTarget.current() }
+            if startedWithShortcut && settings.output.inserts {
+                target = InsertionTarget.current(allowPaste: settings.pasteFallback)
+            }
             work = Task {
                 do {
                     if settings.provider != .local {
@@ -584,6 +662,7 @@ enum PreferencesPage: String, CaseIterable {
                             do { try await Task.sleep(for: .milliseconds(100)) } catch { break }
                             guard session.token == id, phase == .listening else { break }
                             (seconds, level) = mic.meter
+                            onMeter?(time, level)
                             let elapsed = Date().timeIntervalSince(start)
                             if elapsed > seconds + 4 {
                                 fail(Problem("Microphone disconnected. Please try again."), id)
@@ -600,6 +679,8 @@ enum PreferencesPage: String, CaseIterable {
     func loseTarget() { target = nil }
 
     private func stop() {
+        // An explicit Finish overrides a pending discard prompt.
+        clearConfirmation()
         watch?.cancel()
         let id = session.token
         guard let buffer = testing ? testInput : mic.stop(), session.transition(id, to: .decoding) else { cancel(); return }
@@ -645,6 +726,14 @@ enum PreferencesPage: String, CaseIterable {
             guard session.token == id else { return }
             editing = false
         }
+        // Even a very fast recognizer must leave time for the second Esc.
+        // No clipboard, insertion or history writes before this decision.
+        while let deadline = escapeDeadline, ContinuousClock.now < deadline {
+            try await Task.sleep(until: deadline, clock: .continuous)
+            try Task.checkCancellation()
+            guard session.token == id else { return }
+        }
+        releaseEscape()
         let entry = Entry(text: result, model: modelTitle, seconds: Double(samples.count) / Double(PCM.rate))
         last = entry
         recovery = reviewRequired ? ("Editing didn’t finish.", "Review the original transcript. Nothing was inserted or copied.") : nil
@@ -660,11 +749,50 @@ enum PreferencesPage: String, CaseIterable {
         }
         target = nil
         _ = session.transition(id, to: .idle)
-        if !delivered && !testing { page = .dictate; showWindow?() }
+        if !delivered {
+            if startedWithShortcut {
+                if reviewRequired || settings.output == .review { display(.review) }
+                else if settings.output.copies && lastCopySucceeded { display(.copied) }
+                else if settings.output.copies { display(.attention) }
+                else { display(.copy) }
+            } else { page = .dictate }
+        }
         onChange?()
     }
 
+    private var lastCopySucceeded = false
+
+    func dismissMessage() {
+        messageTimer?.cancel()
+        messageTimer = nil
+        if badgeMessage != nil { badgeMessage = nil; onChange?() }
+    }
+
+    private func display(_ message: BadgeMessage) {
+        messageTimer?.cancel()
+        badgeMessage = message
+        messageTimer = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(message == .copied ? 2 : 7)) } catch { return }
+            self?.dismissMessage()
+        }
+    }
+
+    func badgeCopy() {
+        guard idle, badgeMessage == .copy, let last else { return }
+        copy(last)
+        display(recovery == nil ? .copied : .attention)
+        onChange?()
+    }
+
+    func badgeReview() {
+        guard idle, badgeMessage != nil else { return }
+        dismissMessage()
+        page = .dictate
+        showWindow?()
+    }
+
     private func deliver(_ entry: Entry) -> Bool {
+        lastCopySucceeded = false
         let output = settings.output
         if output == .secondary {
             secondary = entry
@@ -672,7 +800,13 @@ enum PreferencesPage: String, CaseIterable {
             return true
         }
         let copied = output.copies && writeClipboard(entry)
-        let inserted = output.inserts && target?.insert(entry.text) == true
+        lastCopySucceeded = copied
+        var outcome = InsertionTarget.Outcome.blocked
+        if output.inserts, let target, let board = testing ? testBoard : NSPasteboard.general {
+            outcome = target.insert(entry.text, fallback: settings.pasteFallback && (!output.copies || copied),
+                                    board: board, copiedAt: copied ? board.changeCount : nil)
+        }
+        let inserted = outcome != .blocked
         if output.copies && !copied {
             recovery = (inserted ? "Text inserted, but copying failed." : "Copying failed.",
                         "Use Copy to try again or select the transcript manually.")
@@ -680,9 +814,14 @@ enum PreferencesPage: String, CaseIterable {
         }
         if output.inserts && !inserted {
             recovery = (copied ? "Copied to the Mac clipboard." : "Your text is ready to copy.",
+                        !insertionAllowed ? "Allow Accessibility in Setup to insert at your cursor." :
                         startedWithShortcut ? "Couldn’t verify insertion. Check the field before pasting." :
                         "For direct insertion, start with the shortcut in a text field.")
             return false
+        }
+        if outcome == .pasteSent {
+            notice = copied ? "Paste sent. Text copied." : "Paste sent to the original field."
+            return true
         }
         notice = inserted ? (copied ? "Inserted and copied." : "Inserted at the cursor.") :
             (copied ? "Copied to the Mac clipboard." : "Transcript ready.")
@@ -694,11 +833,13 @@ enum PreferencesPage: String, CaseIterable {
         cancel(silent: true)
         play(.failed)
         self.error = error.localizedDescription
-        if !testing { showWindow?() }
+        if startedWithShortcut { display(.failed) } else { page = .dictate }
+        onChange?()
     }
 
     func cancel(silent: Bool = false) {
         let announce = !silent && !idle
+        releaseEscape()
         feedback.silence()
         oneTimeNames = []
         session.cancel()
@@ -718,6 +859,7 @@ extension Controller {
     // This never binds keys, contacts a provider or starts an input device.
     func renderFixture(_ state: String) {
         precondition(testing && shortcut.scope == .off)
+        releaseEscape()
         session.cancel()
         editing = false
         testAccess(mic: .authorized, insertion: true)
@@ -739,18 +881,21 @@ extension Controller {
         page = .dictate
         let demo = Entry(text: "Keep the second take and bring the drums in one bar later.", model: modelTitle, seconds: 8)
         switch state {
-        case "Setup", "Incomplete":
-            testAccess(mic: .notDetermined, insertion: false)
+        case "Setup", "Incomplete", "EnableInsertion":
+            testAccess(mic: state == "EnableInsertion" ? .authorized : .notDetermined, insertion: false)
+            accessRequested = state == "EnableInsertion"
             scope = .local
-            if state == "Setup" { page = .setup }
-        case "Starting", "Listening", "Transcribing", "Editing":
+            if state != "Incomplete" { page = .setup }
+        case "Starting", "Listening", "ConfirmCancel", "Transcribing", "Editing":
             let id = session.begin()!
             if state != "Starting" { _ = session.transition(id, to: .listening) }
             if state == "Transcribing" || state == "Editing" { _ = session.transition(id, to: .decoding) }
+            if state == "ConfirmCancel" { escapeDeadline = ContinuousClock.now.advanced(by: .seconds(2)) }
             editing = state == "Editing"
             seconds = 8
             level = 0.77
         case "Review", "Fallback", "Copied", "EditFailed":
+            settings.output = .review
             last = demo
             if state == "EditFailed" {
                 recovery = ("Editing didn’t finish.", "Review the original transcript. Nothing was inserted or copied.")
@@ -825,14 +970,83 @@ extension Controller {
         update(\.output, Destination.secondary)
         testInput = stream
         defer { testInput = nil }
+        func esc(repeating: Bool = false) throws {
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                guard let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0,
+                    windowNumber: 0, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+                    isARepeat: repeating && type == .keyDown, keyCode: UInt16(Shortcut.escape.code))
+                else { throw Problem("Missing Escape event.") }
+                NSApp.sendEvent(event)
+            }
+        }
         try tap()
+        try esc()
+        try esc(repeating: true)
+        guard phase == .listening, confirmingCancel else { throw Problem("One Esc or a repeat cancelled.") }
+        try await Task.sleep(for: .milliseconds(2100))
+        guard phase == .listening, !confirmingCancel else { throw Problem("Esc confirmation failed to expire.") }
+        try esc()
+        guard phase == .listening, confirmingCancel else { throw Problem("Late Esc was a second press.") }
+        try esc()
+        guard idle, !confirmingCancel, escape.scope == .off, last == nil else { throw Problem("Double Esc did not discard.") }
+        let pending = CaptureBuffer(rate: speech.processingFormat.sampleRate)
+        pending.append(buffer)
+        testInput = pending
+        try tap()
+        try tap()
+        try esc()
+        try await Task.sleep(for: .milliseconds(480))
+        guard phase == .decoding, confirmingCancel, last == nil else { throw Problem("Transcription ignored Esc confirmation.") }
+        try esc()
+        await work?.value
+        guard idle, !confirmingCancel, escape.scope == .off, history.isEmpty, last == nil, secondary == nil,
+              board.string(forType: .string) == "Keep this" else { throw Problem("Cancelled result leaked.") }
+        print("PASS · Esc twice to discard, held key ignored, timeout, processing cancellation and no delivery")
+        testInput = stream
+        try tap()
+        try esc()
         guard phase == .listening else { throw Problem("First Right Option tap did not start the fixture.") }
         try tap()
-        guard phase == .decoding else { throw Problem("Second Right Option tap did not stop the fixture.") }
+        guard phase == .decoding, !confirmingCancel else { throw Problem("Second Right Option tap did not stop the fixture.") }
         await work?.value
-        guard idle, let last, last.text.contains("Azure Bird"), history == [last], secondary == last,
+        guard idle, escape.scope == .off, let last, last.text.contains("Azure Bird"), history == [last], secondary == last,
               try store.load([Entry].self, "history.json") == history else { throw Problem("Transcript mismatch.") }
         guard board.string(forType: .string) == "Keep this" else { throw Problem("Second clipboard replaced first.") }
+        let editor = NSTextView(frame: NSRect(x: 0, y: 0, width: 460, height: 90))
+        editor.string = "Before  after"
+        editor.setSelectedRange(NSRange(location: 7, length: 0))
+        var activated = false
+        let present = showWindow
+        showWindow = { activated = true }
+        defer { showWindow = present; fixtureTarget = nil }
+        update(\.output, Destination.cursor)
+        fixtureTarget = InsertionTarget(matches: { editor.selectedRange() == NSRange(location: 7, length: 0) },
+            direct: { _ in .attributeUnsupported }, paste: { editor.readSelection(from: board) })
+        func runTake(moved: Bool) async throws {
+            let stream = CaptureBuffer(rate: speech.processingFormat.sampleRate)
+            stream.append(buffer)
+            testInput = stream
+            try tap()
+            if moved { loseTarget() }
+            try tap()
+            await work?.value
+        }
+        try await runTake(moved: false)
+        guard editor.string == "Before " + last.text + " after", !activated, badgeMessage == nil else {
+            throw Problem("App entry failed to deliver the synthetic take to NSTextView.")
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        guard board.string(forType: .string) == "Keep this" else { throw Problem("Paste left the wrong clipboard.") }
+        let before = editor.string
+        try await runTake(moved: true)
+        guard !activated, editor.string == before, badgeMessage == .copy else { throw Problem("Lost focus opened a window or inserted text.") }
+        badgeCopy()
+        guard !activated, board.string(forType: .string) == last.text, badgeMessage == .copied else {
+            throw Problem("Nonactivating Copy failed.")
+        }
+        dismissMessage()
+        recovery = nil
+        print("PASS · toggle through Whisper into NSTextView, clipboard restored, focus loss offers Copy without activation")
         update(\.output, Destination.clipboard)
         let another = Entry(text: "Another result", model: "test", seconds: 2)
         guard deliver(another), board.string(forType: .string) == another.text, secondary == last else {

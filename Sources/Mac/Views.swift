@@ -21,6 +21,37 @@ private extension View {
     }
 }
 
+final class BundleIconView: NSImageView, NSDraggingSource {
+    override var intrinsicContentSize: NSSize { NSSize(width: 54, height: 54) }
+
+    override func mouseDown(with event: NSEvent) {
+        let item = NSDraggingItem(pasteboardWriter: InputMonitoring.appItem())
+        item.setDraggingFrame(bounds, contents: image)
+        beginDraggingSession(with: [item], event: event, source: self)
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        [.copy, .link]
+    }
+}
+
+private struct ApplicationReference: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSImageView {
+        let image = BundleIconView()
+        let icon = NSApp.applicationIconImage?.copy() as? NSImage
+        icon?.size = image.intrinsicContentSize
+        image.image = icon
+        image.imageScaling = .scaleProportionallyUpOrDown
+        image.isEditable = false
+        image.setAccessibilityLabel("Drag OpenVoiceKey into System Settings")
+        return image
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSImageView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: nsView.intrinsicContentSize)
+    }
+    func updateNSView(_ nsView: NSImageView, context: Context) {}
+}
+
 struct MainView: View {
     @ObservedObject var app: Controller
     @Environment(\.colorScheme) private var scheme
@@ -33,6 +64,7 @@ struct MainView: View {
     @State private var previewCue: Cue?
     @State private var cueReset: Task<Void, Never>?
     private var hasAccess: Bool { app.insertionAllowed }
+    private var needsInsertion: Bool { !hasAccess && app.settings.output.inserts }
     private var theme: OVKTheme { OVKTheme(scheme: scheme) }
     private var stroke: Color { theme.rule }
     private var accent: Color { theme.accent }
@@ -147,7 +179,7 @@ struct MainView: View {
             Text(title).font(.system(size: 24, weight: .semibold)).foregroundStyle(theme.ink)
             Spacer()
             if !app.idle && app.page != .dictate {
-                Button("Cancel") { app.cancel() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { app.cancel() }
                 if app.phase == .listening {
                     Button("Stop dictation") { app.toggle() }
                         .buttonStyle(.borderedProminent).tint(primaryButton)
@@ -229,6 +261,7 @@ struct MainView: View {
             }
             return "\(app.tapCount) taps in this window. Microphone off."
         }
+        if app.scope == .local && needsInsertion { return "This window only. We’ll retry after you allow Accessibility." }
         if app.scope == .local { return "This window only. Let macOS recognize taps in other apps." }
         if app.scope == .off { return app.holdingModifier ? "Set up this key to work in other apps." : "Enable this shortcut or set up a single key." }
         return app.verifiedShortcut ? "Verified in another app." : "All apps. Test two taps in another app with the microphone off."
@@ -312,9 +345,7 @@ struct MainView: View {
             }.card(20)
             if waiting {
                 HStack(spacing: 14) {
-                    Image(nsImage: NSApp.applicationIconImage)
-                        .resizable().frame(width: 56, height: 56)
-                        .onDrag { InputMonitoring.appItem() }
+                    ApplicationReference().frame(width: 56, height: 56)
                         .help("Drag OpenVoiceKey to Input Monitoring")
                         .accessibilityLabel("OpenVoiceKey app. Drag to Input Monitoring or use Show in Finder.")
                     VStack(alignment: .leading, spacing: 5) {
@@ -334,6 +365,32 @@ struct MainView: View {
     }
 
     @ViewBuilder private var setup: some View {
+        if needsInsertion {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 14) {
+                    ApplicationReference().frame(width: 54, height: 54)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Insert at your cursor").font(.headline)
+                        Text("Turn on OpenVoiceKey in Privacy & Security → Accessibility. This lets it write into the field where you started.")
+                            .font(.callout).foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                HStack {
+                    Button(app.accessRequested ? "Open Accessibility" : "Allow Accessibility…") { app.requestInsertion() }
+                        .buttonStyle(.borderedProminent).tint(primaryButton).controlSize(.large)
+                    if app.accessRequested {
+                        Button("Show in Finder") { app.revealApplication() }
+                    }
+                    Spacer()
+                    Button("Review here instead") { app.update(\.output, Destination.review) }
+                        .buttonStyle(.plain).foregroundStyle(accent)
+                }
+                if app.accessRequested {
+                    Text("Missing from the list? Drag the icon above into Accessibility. If an older copy is already enabled, remove that entry and add this copy.")
+                        .font(.callout).foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }.card()
+        }
         Text("Voice and transcription").font(.headline).foregroundStyle(theme.secondary)
         VStack(spacing: 12) {
             row("mic", "Microphone", microphoneHelp, done: app.micAccess == .authorized) {
@@ -365,23 +422,22 @@ struct MainView: View {
                     Button("Set up " + app.guideKey + "…") { app.showShortcutGuide() }
                     Button("Change") { app.preferences = .shortcut; app.page = .settings }
                 } else {
-                    if app.scope == .local && !app.tryingShortcut {
+                    if app.scope == .local && !app.tryingShortcut && !needsInsertion {
                         Button("Allow in other apps…") { app.allowModifier() }
                             .buttonStyle(.borderedProminent).tint(primaryButton)
                     }
                     Button(app.tryingShortcut ? "End test" : "Test key") { app.setTryMode(!app.tryingShortcut) }
                 }
             }
-            Divider()
-            row("text.cursor", "Insert at cursor", insertionHelp,
-                done: hasAccess && app.settings.output.inserts && app.scope == .global && app.cursorTest != false) {
-                if !hasAccess {
-                    Button("Allow Accessibility…") { app.requestInsertion() }
-                } else if !app.settings.output.inserts {
-                    Button("Use cursor") { app.update(\.output, Destination.cursor) }
-                }
-                if app.settings.output.inserts && (!hasAccess || app.scope != .global) {
-                    Button("Review here") { app.update(\.output, Destination.review) }
+            if !needsInsertion {
+                Divider()
+                row("text.cursor", "Insert at cursor", insertionHelp,
+                    done: hasAccess && app.settings.output.inserts && app.scope == .global && app.cursorTest != false) {
+                    if !app.settings.output.inserts {
+                        Button("Use cursor") { app.update(\.output, Destination.cursor) }
+                    } else if app.scope != .global {
+                        Button("Review here") { app.update(\.output, Destination.review) }
+                    }
                 }
             }
         }.card()
@@ -415,7 +471,7 @@ struct MainView: View {
                             Text(app.time).font(.system(size: 18, weight: .medium, design: .monospaced))
                                 .accessibilityLabel("Elapsed time " + app.time)
                         }
-                        Button("Cancel") { app.cancel() }.keyboardShortcut(.cancelAction)
+                        Button("Cancel") { app.cancel() }
                     } else if app.tryingShortcut {
                         Text("\(app.tapCount)").font(.system(size: 29, weight: .medium, design: .monospaced))
                             .foregroundStyle(accent)
@@ -432,7 +488,7 @@ struct MainView: View {
                 shortcutLine.padding(.horizontal, 20).padding(.vertical, 13)
             }.background(surface, in: RoundedRectangle(cornerRadius: 17))
                 .overlay(RoundedRectangle(cornerRadius: 17).stroke(stroke))
-            if app.scope == .local { accessRow }
+            if app.scope == .local && !needsInsertion { accessRow }
             if app.settings.output.inserts && !hasAccess { insertAccess }
             SpellingNotice(spelling: app.spelling)
             transcript
@@ -451,7 +507,8 @@ struct MainView: View {
     private var subtitle: String {
         if app.tryingShortcut { return "Mic off. Tap " + app.chord + " to test it." }
         if app.idle && !app.canRecord { return app.ready ? "Allow the microphone in Setup to begin." : "Set up your transcription model to begin." }
-        if app.phase == .listening { return "Tap again to finish, or cancel to discard." }
+        if app.confirmingCancel { return "Press Esc again to cancel this dictation." }
+        if app.phase == .listening { return "Tap again to finish. Press Esc twice to discard." }
         if app.editing { return "Applying your instructions with " + app.settings.provider.editor }
         if !app.idle { return app.settings.provider == .local ? app.modelTitle + " on this Mac" : providerText }
         if app.settings.provider != .local { return "Your recording will go to " + app.settings.provider.rawValue + "." }
@@ -525,7 +582,7 @@ struct MainView: View {
 
     private var insertAccess: some View {
         HStack {
-            Text("Direct insertion requires Accessibility. Without it, you can copy the result.").font(.callout)
+            Text("Allow Accessibility to insert at your cursor. Until then, use Copy on the indicator.").font(.callout)
             Spacer()
             Button("Allow insertion…") {
                 app.requestInsertion()
@@ -804,7 +861,7 @@ struct MainView: View {
             VStack(alignment: .leading, spacing: 15) {
                 shortcutLine
                 Divider()
-                if app.scope == .local { accessRow }
+                if app.scope == .local && !needsInsertion { accessRow }
                 if app.holdingModifier {
                     Text("Tap and release the key once to start, then again to finish. Holding it while typing won’t start a recording.")
                         .fixedSize(horizontal: false, vertical: true).foregroundStyle(theme.secondary)
@@ -825,6 +882,14 @@ struct MainView: View {
                     ForEach(Destination.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 Text(app.settings.output.detail).fixedSize(horizontal: false, vertical: true).foregroundStyle(theme.secondary)
+                if app.settings.output.inserts {
+                    Divider()
+                    Toggle("Use ⌘V when direct insertion is unavailable", isOn: app.binding(\.pasteFallback))
+                    Text(app.settings.output.copies ?
+                        "Sends Paste to the verified field. Insert and copy leaves your transcript on the Mac clipboard." :
+                        "Uses the Mac clipboard briefly and restores it unless you copy something else. Clipboard managers may keep the text.")
+                        .font(.callout).foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 if !hasAccess && (app.settings.output.inserts || app.settings.output == .secondary) { insertAccess }
             }.card()
         case .sound:
@@ -900,7 +965,7 @@ struct MainView: View {
                         .buttonStyle(.borderedProminent)
                     Text("No microphone required.").foregroundStyle(theme.secondary)
                 }
-                Text("Drag the indicator by its timer or waveform to save a custom location. Below the notch uses the menu bar on displays without a notch.")
+                Text("To move the indicator, select Custom and drag it during preview. It stays locked while you dictate.")
                     .foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
             }.card()
             HStack {

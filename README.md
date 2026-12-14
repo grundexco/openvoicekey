@@ -16,7 +16,7 @@ offline with Whisper or bring your own OpenAI or Google API key.
 ## Get started
 
 The Mac preview requires macOS 14 or later on Apple silicon.
-The download above is 0.4.0. The screenshots show the 0.5.1 development build.
+The download above is 0.4.0. The screenshots show the 0.6.0 development build.
 The ZIP is ad hoc signed and has no Apple notarization. macOS may prevent a
 downloaded build from opening. You can also build it locally with the steps below.
 
@@ -25,14 +25,15 @@ The app checks again when you return from System Settings.
 
 ![Setup with sample permission states](docs/setup.png)
 
-1. Choose **Allow microphone** and download a model. Base English runs locally.
+1. To type into other apps, click **Allow Accessibility…** and enable
+   OpenVoiceKey in **Privacy & Security → Accessibility**. If it is missing,
+   drag the icon from the setup card into the list. Choose **Review here
+   instead** if you only want to review and copy.
+2. Choose **Allow microphone** and download a model. Base English runs locally.
    For other languages, open **Models** and choose a multilingual option.
-2. Choose **Shortcut & output** and click the shortcut name to choose a
-   preset or record a key. For a single modifier, try **Use Right Option**.
-   If it says **This window only**, choose **Allow in other apps…** and
-   follow the [shortcut setup](#use-right-option-in-other-apps) steps.
-3. For direct insertion, select **Allow Accessibility…** in Setup. Once
-   macOS grants access, choose **Use cursor**. Review and copy work without it.
+3. Choose **Shortcut & output** to select a preset or record a key. Try
+   **Use Right Option**. If it still says **This window only**, follow the
+   [shortcut setup](#use-right-option-in-other-apps) steps.
 4. In **Setup**, click **Test key**. Tap twice. With direct insertion selected
    and a global shortcut active, try this in an empty TextEdit field. Return to
    Setup to see whether the app found a writable cursor. The test does not
@@ -50,10 +51,21 @@ Use the microphone in the menu bar or right-click the Dock icon for controls.
 If the microphone disappears, try **OpenVoiceKey → Restore Menu Bar Icon**.
 A crowded menu bar can still hide items.
 
-OpenVoiceKey tries to insert only when the same app, supported field, and cursor
-position can be verified. It uses the macOS Accessibility API. Apps that do
-not support direct insertion will show a copyable result instead. It never
-simulates a paste. Recordings stop after three minutes. Cancel discards the take.
+When you start with the shortcut, the app checks the original app, field
+and cursor again before inserting. It skips secure fields, selections and
+targets it cannot verify. If the target changes, click **Copy** on the
+indicator. OpenVoiceKey stays in the background. Recordings stop after
+three minutes. Press **Esc twice within two seconds** to discard a recording
+or pending transcription. The first press shows a reminder. Holding Esc
+counts once. If another app owns Esc, use the indicator’s × button or press
+Esc twice inside OpenVoiceKey. The temporary Esc binding ends with the take.
+Cancelling cannot retract audio already sent to a cloud provider.
+
+Direct insertion uses macOS Accessibility. If the field supports a cursor
+but lacks direct insertion, OpenVoiceKey can send ⌘V to that app. This uses
+the Mac clipboard briefly. You can turn it off in **Shortcut & output**.
+The app never retries an ambiguous write with Paste. A sent paste is a
+request and an editor can still decline it.
 
 ## Shortcuts, recording and output
 
@@ -93,16 +105,16 @@ right Option are distinct. Caps Lock and Globe may still trigger system actions.
 
 **Indicator** defaults to a waveform below the Mac notch
 or menu bar. Choose a level meter or compact timer, and any of six top and bottom
-positions. Use **Show preview** without starting the microphone. Drag the timer
-or waveform to save a custom location. If the display goes away, the indicator
-uses a remaining screen. The indicator slides out from behind the menu bar
-and retracts when finished. It respects Reduce Motion. Upper positions hide
-the grip and still support dragging.
+positions. To drag the timer or waveform, choose **Custom** and **Show preview**.
+The indicator stays fixed while you dictate. The notch uses the hardware camera
+location, or the center of the menu bar on other displays. It uses Liquid Glass
+on macOS 26, supports earlier systems and respects Reduce Motion and Reduce
+Transparency.
 
 | After dictation | Result |
 | --- | --- |
-| Review in OpenVoiceKey | Default. Review text before copying it. |
-| Insert at cursor | Use the shortcut to target the original text field. |
+| Review in OpenVoiceKey | Choose View on the indicator to review the result. |
+| Insert at cursor | Default for new installs. Use the shortcut to target the original text field. |
 | System clipboard | Replace the Mac clipboard for Command-V. |
 | Second clipboard | Keep one in-memory slot in OpenVoiceKey. Use the menu bar to insert, copy or clear it. Command-V is unchanged. |
 | Insert and copy | Also replace the Mac clipboard, even if insertion fails. |
@@ -212,9 +224,13 @@ The model stays warm for two minutes after use.
 - History defaults to seven days and at most 500 transcripts. In **Privacy** choose Off, 1, 7 or 30 days. Expiration runs at launch, on wake, when saving, and every
   15 minutes while open. Off clears saved history and keeps the latest result
   and any second clipboard result in memory until replaced, cleared or quit.
-- Only **Copy**, **System clipboard** and **Insert and copy** write the Mac
-  clipboard. Other applications, clipboard managers and synced devices may
-  retain copies even after history is cleared.
+- **Copy**, **System clipboard** and **Insert and copy** replace the Mac
+  clipboard. **Insert at cursor** can use a temporary paste when direct
+  insertion is unavailable. It keeps a short-lived in-memory backup, skips
+  protected or unreadable clipboard items, and restores the previous contents
+  unless something else has changed them. macOS may ask to read the clipboard.
+  Other apps and clipboard managers may retain copies even after history is
+  cleared. Turn off the ⌘V fallback to use only direct insertion.
 
 ## Build from source
 
@@ -235,8 +251,9 @@ source, verifies its checksum, and links it into the Swift app. Models are separ
 | --- | --- |
 | `bash Scripts/test.sh` | Cleanup, retention, session ordering, cloud request fixtures, simulated key events, sound decoding, cue timing and audio conversion |
 | `bash Scripts/integration.sh` | Downloads Base English into `.build` and transcribes synthetic macOS speech twice |
-| `bash Scripts/smoke.sh` | Runs the built app with isolated test data, renders each page and indicator, and checks the Dock and status item configuration, a two-tap Right Option session, permission fixtures, offscreen notch transitions, local OCR on generated text, isolated clipboards, transcription, dictionary, menu and deletion |
-| `bash Scripts/smoke.sh --render-states` | Adds 28 synthetic states at two window sizes in light and dark mode under `.build/smoke` |
+| `bash Scripts/smoke.sh` | Runs the built app with isolated test data, renders each page and indicator, and checks the Dock and status item configuration, a two-tap Right Option session, permission fixtures, offscreen notch transitions, local OCR on generated text, isolated clipboards, Whisper into an AppKit text view, focus loss, dictionary, menu and deletion |
+| `bash Scripts/smoke.sh --render-states` | Adds 29 synthetic states at two window sizes in light and dark mode under `.build/smoke` |
+| `bash Scripts/smoke.sh --check-panel` | Briefly shows the preview panel, tests its motion and reports access status without requesting permission |
 | `bash Scripts/package.sh` | Rebuilds, runs the app test, packages a ZIP with a SHA-256 checksum, verifies the icon and six sounds and launches the extracted copy |
 
 The tests use generated speech and never request microphone or Accessibility

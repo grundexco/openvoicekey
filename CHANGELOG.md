@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0 · Mac preview (unreleased)
+
+- Start new installations with Insert at cursor. Offer Accessibility first and reuse existing access for modifier shortcuts.
+- Press Esc twice within two seconds to discard a recording or pending transcript. Hold a key or tap once to see the reminder without cancelling.
+- Keep the writing app in front. Offer Copy or View in the indicator when delivery needs attention.
+- Add an optional targeted Paste for verified text fields that cannot accept a direct write. Restore the previous clipboard unless a new copy arrives.
+- Anchor the indicator to the physical notch, use Liquid Glass on macOS 26, animate the reveal independently of the meter and allow dragging only in Custom preview.
+- Retire extracted test apps after packaging and drag the running bundle by reference during permission setup.
+
 ## 0.5.1 · Mac preview (unreleased)
 
 - Ask macOS to list OpenVoiceKey in Input Monitoring when the user enables a modifier across apps. Reuse existing access when available.

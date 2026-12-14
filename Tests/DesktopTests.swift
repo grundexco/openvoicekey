@@ -4,6 +4,56 @@ import Foundation
 
 @main struct DesktopTests {
     @MainActor static func main() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        _ = board.setString("Private fixture", forType: .string)
+        let zero = CFRange(location: 0, length: 0)
+        precondition(InsertionTarget.accepts(role: "AXTextArea", subrole: nil, protected: false, disabled: false, editable: nil, selection: zero))
+        for (role, subrole, sensitive, disabled, editable, range) in [
+            ("AXTextField", "AXSecureTextField", false, false, true, zero),
+            ("AXTextArea", "", true, false, true, zero),
+            ("AXTextArea", "", false, true, true, zero),
+            ("AXTextField", "", false, false, false, zero),
+            ("AXButton", "", false, false, true, zero),
+            ("AXWebArea", "", false, false, false, zero),
+            ("AXTextArea", "", false, false, true, CFRange(location: 2, length: 3))
+        ] {
+            precondition(!InsertionTarget.accepts(role: role, subrole: subrole, protected: sensitive,
+                                                   disabled: disabled, editable: editable, selection: range))
+        }
+        var pastes = 0
+        var directWrites = 0
+        var focus = true
+        var delivery = InsertionTarget(matches: { focus }, direct: { _ in directWrites += 1; return .success },
+            paste: { pastes += 1; return true })
+        precondition(delivery.insert("Text", fallback: true, board: board) == .inserted)
+        focus = false
+        precondition(delivery.insert("Wrong place", fallback: true, board: board) == .blocked)
+        precondition(directWrites == 1 && pastes == 0)
+        focus = true
+        delivery.direct = { _ in .cannotComplete }
+        precondition(delivery.insert("Ambiguous", fallback: true, board: board) == .blocked && pastes == 0)
+        delivery.direct = { _ in .attributeUnsupported }
+        precondition(delivery.insert("Disabled", fallback: false, board: board) == .blocked)
+        precondition(board.string(forType: .string) == "Private fixture")
+        var checks = 0
+        delivery.matches = { checks += 1; return checks < 3 }
+        precondition(delivery.insert("Moved", fallback: true, board: board) == .blocked && pastes == 0)
+        precondition(board.string(forType: .string) == "Private fixture")
+        delivery.matches = { true }
+        let oldGeneration = board.changeCount
+        precondition(delivery.insert("New text", fallback: true, board: board) == .pasteSent && pastes == 1)
+        precondition(board.string(forType: .string) == "New text")
+        board.clearContents()
+        _ = board.setString("User copied again", forType: .string)
+        TemporaryPaste.finish()
+        precondition(board.string(forType: .string) == "User copied again")
+        precondition(delivery.insert("Stale", fallback: true, board: board, copiedAt: oldGeneration) == .blocked)
+        board.clearContents()
+        _ = board.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        precondition(delivery.insert("Protected", fallback: true, board: board) == .blocked && pastes == 1)
+        print("PASS · secure fields, selections, focus changes, ambiguous writes, clipboard races and concealed data")
+
         // Use injected callbacks. Never request macOS access or open Settings here.
         var requests = 0
         var opens = 0

@@ -90,7 +90,8 @@ struct Settings: Codable {
     var shortcutEnabled = false
     var shortcut = 0
     var autoInsert = false
-    var destination: Destination?
+    var destination: Destination? = .cursor
+    var allowPasteFallback: Bool?
     var indicator: IndicatorOptions?
     var sounds: SoundOptions?
     var customShortcut: KeyChord?

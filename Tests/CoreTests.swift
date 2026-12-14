@@ -76,10 +76,14 @@ import Foundation
         for anchor in BadgePosition.allCases {
             var badge = IndicatorOptions()
             badge.position = anchor
-            let pinnedTop: [BadgePosition] = [.notch, .topLeft, .top, .topRight]
-            precondition(badge.showsDragHandle == !pinnedTop.contains(anchor))
+            precondition(!badge.canDrag(preview: false))
+            precondition(badge.canDrag(preview: true) == (anchor == .custom))
         }
-        print("PASS · grip hidden on all top positions and visible after dragging")
+        let point = IndicatorOptions().origin(size: CGSize(width: 256, height: 50),
+            visible: CGRect(x: 80, y: 0, width: 1976, height: 1290), safeTop: 1291, notchCenter: 1028)
+        precondition(point.x + 128 == 1028 && point.y + 50 == 1291)
+        precondition(Settings().output == .cursor && Settings().pasteFallback)
+        print("PASS · hardware notch alignment with a side Dock, dragging only in Custom preview")
         precondition(Set(Cue.allCases.map(\.filename)).count == 6)
         precondition(SoundOptions().enabled && SoundOptions().processing)
         try preferences()
@@ -90,6 +94,10 @@ import Foundation
         let legacy = Data(#"{"provider":"On device","localID":"base.en","cleanup":"Light","lexicon":"test","retention":7,"shortcutEnabled":true,"shortcut":2,"autoInsert":true,"autoCheck":false}"#.utf8)
         var prefs = try JSONDecoder().decode(Settings.self, from: legacy)
         precondition(prefs.output == .cursor && prefs.badge.position == .notch && prefs.shortcut == 2)
+        prefs.output = .review
+        prefs.pasteFallback = false
+        let reviewed = try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(prefs))
+        precondition(reviewed.output == .review && !reviewed.pasteFallback)
         prefs.output = .secondary
         prefs.prompt.hint = "City names"
         prefs.localID = "tiny"

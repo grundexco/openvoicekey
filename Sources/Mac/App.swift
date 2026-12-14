@@ -9,6 +9,7 @@ import SwiftUI
     private var timer: Timer?
     private var permissionTimer: Timer?
     private let motion = BadgeMotion()
+    private let display = BadgeDisplay()
     private var activeScreen: NSScreen?
     private var isSelfTest = false
 
@@ -29,6 +30,7 @@ import SwiftUI
             app.resetStatusItem = { [weak self] in self?.installItem() }
             app.onChange = { [weak self] in self?.sync() }
             app.showWindow = { [weak self] in self?.present() }
+            app.onMeter = { [weak self] time, level in self?.display.meter(time, level) }
             sync()
             if testing {
                 Task {
@@ -115,6 +117,7 @@ import SwiftUI
         app?.cancelDownload()
         app?.cancel(silent: true)
         app?.shortcut.disable()
+        TemporaryPaste.finish()
     }
 
     private func buildWindow() {
@@ -142,7 +145,9 @@ import SwiftUI
         badge.hidesOnDeactivate = false
         badge.level = .statusBar
         badge.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-        badge.contentView = motion.host(RecordingBadge(app: app))
+        badge.isMovable = false
+        badge.isMovableByWindowBackground = false
+        badge.contentView = motion.host(RecordingBadge(app: app, display: display))
     }
 
     private func installItem() {
@@ -217,7 +222,7 @@ import SwiftUI
             let name = app.idle ? (app.canRecord ? "Start dictation" : "Set up dictation…") : "Stop and transcribe"
             item(name + (app.scope != .off ? "    " + app.chord : ""), #selector(toggle))
         }
-        if !app.idle { item("Cancel dictation", #selector(cancel)) }
+        if !app.idle { item(app.escapeAcrossApps ? "Cancel dictation    Esc twice" : "Cancel dictation", #selector(cancel)) }
         if app.last != nil { item("Copy latest transcript", #selector(copyLatest)) }
         if app.secondary != nil {
             menu.addItem(.separator())
@@ -256,18 +261,23 @@ import SwiftUI
         status.button?.image = image
         status.button?.contentTintColor = app.phase == .listening ? .systemRed : nil
         status.button?.toolTip = "OpenVoiceKey · " + app.statusText
-        if app.idle && !app.previewing {
+        if app.idle && !app.previewing && app.badgeMessage == nil {
             motion.hide(badge, animated: !isSelfTest && app.settings.badge.position == .notch)
             activeScreen = nil
             return
         }
+        display.update(app)
         let options = app.settings.badge
         let customScreen = options.position == .custom ? NSScreen.screens.first { $0.identifierNumber == options.displayID } : nil
         guard let screen = customScreen ?? activeScreen ?? NSScreen.main ?? NSScreen.screens.first else { return }
         activeScreen = screen
-        let size = RecordingBadge.size(for: options)
+        let size = RecordingBadge.size(for: options, message: app.badgeMessage != nil)
         let safeTop = screen.safeAreaInsets.top > 0 ? screen.frame.maxY - screen.safeAreaInsets.top : screen.visibleFrame.maxY
-        let point = options.origin(size: size, visible: screen.visibleFrame, safeTop: safeTop)
+        let center: CGFloat
+        if let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
+            center = (left.maxX + right.minX) / 2
+        } else { center = screen.frame.midX }
+        let point = options.origin(size: size, visible: screen.visibleFrame, safeTop: safeTop, notchCenter: center)
         let frame = NSRect(origin: point, size: size).integral
         if isSelfTest { badge.setFrame(frame, display: false); return }
         motion.show(badge, at: frame, animated: options.position == .notch)
@@ -325,6 +335,13 @@ import SwiftUI
         func capture(_ name: String) async throws {
             try await Task.sleep(for: .milliseconds(90))
             view.layoutSubtreeIfNeeded()
+            func checkIcon(_ child: NSView) throws {
+                if child is BundleIconView, child.bounds.width > 56 || child.bounds.height > 56 {
+                    throw Problem("Oversized permission icon in " + name)
+                }
+                for subview in child.subviews { try checkIcon(subview) }
+            }
+            try checkIcon(view)
             guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw Problem("Missing view.") }
             view.cacheDisplay(in: view.bounds, to: bitmap)
             guard let png = bitmap.representation(using: .png, properties: [:]) else { throw Problem("Empty preview.") }
@@ -352,8 +369,32 @@ import SwiftUI
             content.cacheDisplay(in: content.bounds, to: bitmap)
             try bitmap.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent(style.rawValue + ".png"))
         }
-        let restingFrame = badge.frame
         let moves = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if CommandLine.arguments.contains("--check-panel") {
+            app.update(\.badge.style, BadgeStyle.waveform)
+            try await Task.sleep(for: .milliseconds(100))
+            let frame = badge.frame
+            motion.show(badge, at: frame, animated: true)
+            var steps = [CGFloat]()
+            for _ in 0..<32 {
+                try await Task.sleep(for: .milliseconds(16))
+                if let offset = motion.visibleOffset { steps.append(offset) }
+            }
+            guard badge.isVisible, !badge.isKeyWindow, badge.frame == frame else {
+                throw Problem("Preview activated the window or moved unexpectedly.")
+            }
+            motion.hide(badge, animated: true)
+            try await Task.sleep(for: .milliseconds(320))
+            guard !badge.isVisible else { throw Problem("Preview failed to retract.") }
+            let moving = steps.filter { $0 > 0.05 && $0 < frame.height }
+            guard !moves || (moving.count > 3 && zip(moving, moving.dropFirst()).allSatisfy({ $0 >= $1 - 0.5 })) else {
+                throw Problem("Unexpected preview positions: " + String(describing: steps))
+            }
+            print("PASS · nonactivating preview, intermediate samples", moving.count, "top", frame.maxY,
+                  "center", frame.midX, "Reduce Motion", !moves)
+            print("Running build can use Accessibility:", AXIsProcessTrusted(), "modifier listener access:", Shortcut.allowed)
+        }
+        let restingFrame = badge.frame
         motion.show(badge, at: restingFrame, animated: true, present: false)
         motion.show(badge, at: restingFrame, animated: true, present: false)
         guard motion.shown, motion.animating == moves else { throw Problem("Notch reveal did not start.") }
@@ -362,15 +403,24 @@ import SwiftUI
         try await Task.sleep(for: .milliseconds(230))
         guard motion.shown && badge.frame == restingFrame else { throw Problem("Stale hide interrupted the notch.") }
         motion.hide(badge, animated: true)
-        try await Task.sleep(for: .milliseconds(230))
+        try await Task.sleep(for: .milliseconds(310))
         guard !motion.shown, !motion.animating else { throw Problem("Notch failed to retract.") }
-        print("PASS · offscreen notch reveal, repeated updates, reversal and retraction")
+        let initial = BadgeMotion.hiddenTransform(restingFrame.height)
+        guard initial.m42 >= restingFrame.height, initial.m11 < 1, !badge.isMovable,
+              !badge.isMovableByWindowBackground else { throw Problem("Notch must emerge from above and stay locked.") }
+        app.moveBadge(frame: restingFrame, visible: restingFrame, display: 123)
+        guard app.settings.badge.position == .notch else { throw Problem("Notch preview should never move.") }
+        app.update(\.badge.position, BadgePosition.custom)
+        print("PASS · locked notch, offscreen reveal from above, repeated updates, reversal and retraction")
         app.moveBadge(frame: CGRect(x: 115, y: 75, width: 180, height: 46),
                       visible: CGRect(x: 0, y: 0, width: 900, height: 700), display: 123)
         guard app.settings.badge.position == .custom,
               let persisted = try app.store.load(Settings.self, "settings.json"),
               persisted.badge == app.settings.badge else { throw Problem("Indicator location failed to persist.") }
         app.preview(false)
+        app.moveBadge(frame: restingFrame, visible: restingFrame, display: 456)
+        guard app.settings.badge.displayID == 123 else { throw Problem("Moved outside Custom preview.") }
+        app.update(\.badge.position, BadgePosition.notch)
         app.page = .dictate
         app.recordKey()
         let receiver = KeyReceiver()
@@ -431,15 +481,11 @@ import SwiftUI
         }
         let provider = InputMonitoring.appItem()
         guard app.tapCount == 2, app.trial.external == 0, !app.verifiedShortcut, app.idle,
-              provider.hasItemConformingToTypeIdentifier("public.file-url") else {
+              provider.types == [.fileURL] else {
             throw Problem("Input Monitoring drag item or mic-off test failed.")
         }
-        let dragged: Data? = await withCheckedContinuation { continuation in
-            _ = provider.loadDataRepresentation(forTypeIdentifier: "public.file-url") { data, _ in
-                continuation.resume(returning: data)
-            }
-        }
-        guard let dragged, URL(dataRepresentation: dragged, relativeTo: nil)?.standardizedFileURL == Bundle.main.bundleURL.standardizedFileURL else {
+        guard let dragged = provider.string(forType: .fileURL),
+              URL(string: dragged)?.standardizedFileURL == Bundle.main.bundleURL.standardizedFileURL else {
             throw Problem("Drag must select the running application bundle.")
         }
         try await capture("PermissionRequest")
@@ -497,10 +543,10 @@ import SwiftUI
         guard app.secondary == nil, app.history.isEmpty, !app.store.fm.fileExists(atPath: app.store.file("history.json").path),
               !menu.items.contains(where: { $0.title == "Copy latest transcript" }) else { throw Problem("Couldn’t clear test history.") }
         if CommandLine.arguments.contains("--render-states") {
-            let states = ["Ready", "Listening", "Transcribing", "Review", "Fallback", "Test", "Setup",
+            let states = ["Ready", "Listening", "ConfirmCancel", "Transcribing", "Review", "Fallback", "Test", "Setup",
                           "Models", "Cloud", "History", "Starting", "Incomplete", "Copied", "Download",
                           "Editing", "EditFailed", "Dictionary", "Prompts", "Shortcut", "Indicator", "Sounds", "Privacy",
-                          "Guide", "GuideOff", "GuideWaiting", "GuideRetry", "GuideTest", "GuideSuccess"]
+                          "Guide", "GuideOff", "GuideWaiting", "GuideRetry", "GuideTest", "GuideSuccess", "EnableInsertion"]
             for dark in [true, false] {
                 window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                 for compact in [false, true] {
@@ -509,15 +555,16 @@ import SwiftUI
                     let prefix = (dark ? "Dark" : "Light") + (compact ? "-Min-" : "-Normal-")
                     for state in states {
                         app.renderFixture(state)
+                        sync()
                         try await capture(prefix + state)
                         guard view.bounds.size == size else { throw Problem("Window size changed in " + state) }
-                        if state == "Listening", let content = badge.contentView {
+                        if state == "Listening" || state == "ConfirmCancel", let content = badge.contentView {
                             let size = RecordingBadge.size(for: app.settings.badge)
                             badge.setContentSize(size)
                             content.layoutSubtreeIfNeeded()
                             guard let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { throw Problem("Missing badge.") }
                             content.cacheDisplay(in: content.bounds, to: bitmap)
-                            try bitmap.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent(prefix + "Badge.png"))
+                            try bitmap.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent(prefix + (state == "Listening" ? "Badge.png" : "ConfirmBadge.png")))
                         }
                     }
                 }
