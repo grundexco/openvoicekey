@@ -4,10 +4,10 @@
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 **Type out loud.** Press a shortcut once to speak and again to finish.
-OpenVoiceKey is an open-source menu bar app for Apple silicon Macs. Use it
+OpenVoiceKey is an open-source dictation app for Apple silicon Macs. Use it
 offline with Whisper or bring your own OpenAI or Google API key.
 
-[Download the Mac preview](https://github.com/grundexco/openvoicekey/releases/tag/v0.2.0) ·
+[Download the Mac preview](https://github.com/grundexco/openvoicekey/releases/tag/v0.3.0) ·
 [Build from source](#build-from-source) · [Privacy](#privacy) ·
 [Report a problem](https://github.com/grundexco/openvoicekey/issues)
 
@@ -15,22 +15,27 @@ offline with Whisper or bring your own OpenAI or Google API key.
 
 ## Get started
 
-Version 0.2.0 is an early preview for macOS 14 and later on Apple silicon.
+Version 0.3.0 is an early preview for macOS 14 and later on Apple silicon.
 The ZIP is ad hoc signed and has no Apple notarization. macOS may prevent a
 downloaded build from opening. You can also build it locally with the steps below.
 
-1. Open **OpenVoiceKey** and choose **Models → On device**. Download Base English
-   for English dictation or choose a multilingual model. The first download
-   requires an internet connection. Local recognition then works offline.
-2. Click **Start dictation**. Grant microphone access when prompted. Speak, then
-   click **Stop and transcribe**. Copy the result or review it in History.
-3. In **Settings**, enable the toggle shortcut if you want to start from another app.
-   Choose one of four presets or click **Record shortcut**.
-4. For direct insertion, choose **Settings → Shortcut & output → Insert at cursor**
-   and allow Accessibility access.
-   Place the cursor in an editable field with no selection. Press the shortcut
-   once to start and again to finish. Closing the main window leaves the waveform
-   menu in the menu bar. Use it to reopen the app or quit.
+1. Open **Settings → Models → On device**. Download Base English for English
+   dictation or choose a multilingual model. Once downloaded, it works offline.
+2. Return to **Dictate**. Click the microphone, grant microphone access when
+   prompted, and speak. Click the stop button to finish. Copy the result or
+   review it in **History**.
+3. For a shortcut, click the key name and select **Use Right Option**. If
+   Right Option is already selected but marked **Off**, click **Enable**.
+   Choose **Test key** and tap twice. The counter should reach two with the
+   microphone off. Click **End test** to use the same taps to start and stop.
+4. To insert text directly, choose **Send to → Insert at cursor** and allow
+   Accessibility access. With **All apps** showing, place the cursor in a text
+   field with no selection and dictate using the shortcut.
+
+Closing the window leaves the app running. Click its Dock icon to reopen it.
+Use the microphone in the menu bar or right-click the Dock icon for controls.
+If the microphone disappears, try **OpenVoiceKey → Restore Menu Bar Icon**.
+A crowded menu bar can still hide items.
 
 OpenVoiceKey tries to insert only when the same app, supported field, and cursor
 position can be verified. It uses the macOS Accessibility API. Apps that do
@@ -41,14 +46,20 @@ simulates a paste. Recordings stop after three minutes. Cancel discards the take
 
 ![Shortcut and output settings](docs/settings.png)
 
-Record a single key, a combination or a quick modifier tap. A bare key replaces
-its normal action system-wide while enabled. macOS may reserve some keys or
-combinations. If registration fails, OpenVoiceKey tries to restore your previous
-shortcut. Modifier-only shortcuts need Accessibility or Input Monitoring access.
-They use modifier events and event counts to ignore typing and clicks during a
-tap. Release within 0.6 seconds. Caps Lock and Globe can still trigger system actions.
+Choose a preset or use **Record shortcut… → Save and enable**. A bare key
+replaces its normal action system-wide while enabled. macOS reserves some keys.
+If registration fails, OpenVoiceKey tries to restore your previous shortcut.
 
-**Settings → Recording indicator** defaults to a waveform below the Mac notch
+Modifier taps work inside OpenVoiceKey without special permission. **This
+window only** means the shortcut is local. To enable it elsewhere, choose
+**Allow in other apps…**, approve Input Monitoring in macOS and return to
+OpenVoiceKey. Retry or reopen the app if macOS requires it. **All apps**
+means the global shortcut is active. The modifier listener uses modifier
+changes and aggregate event counts to ignore typing and clicks during a tap.
+Release within 1.5 seconds. Left and right Option are distinct. Caps Lock
+and Globe may still trigger system actions.
+
+**Settings → Indicator** defaults to a waveform below the Mac notch
 or menu bar. Choose a level meter or compact timer, and any of six top and bottom
 positions. Use **Show preview** without starting the microphone. Drag the timer
 or waveform to save a custom location. If the display goes away, the indicator
@@ -65,6 +76,16 @@ uses a remaining screen.
 The second clipboard is separate from history. Clearing the matching transcript,
 expiration, replacing the slot or quitting releases it. A deliberate copy to the
 Mac clipboard leaves the slot intact.
+
+## Sound feedback
+
+Start and stop have distinct mechanical key sounds. A quiet processing cue
+plays once if work takes longer than 650 ms. Completion, errors and cancellation
+each have their own sound. The app generates all six locally. Use the speaker
+on **Dictate** to mute them or **Settings → Sounds** to adjust volume, disable
+the processing cue or preview individual sounds without using the microphone.
+
+![Sound volume and previews](docs/sounds.png)
 
 ## Choose the right level of cleanup
 
@@ -134,8 +155,8 @@ The model stays warm for two minutes after use.
   optional plain-text JSON history live under
   `~/Library/Application Support/OpenVoiceKey/`. The files are local and
   unencrypted by the app. System backups may include them.
-- History defaults to seven days and at most 500 transcripts. Choose Off, 1,
-  7 or 30 days. Expiration runs at launch, on wake, when saving, and every
+- History defaults to seven days and at most 500 transcripts. In **Settings →
+  Privacy** choose Off, 1, 7 or 30 days. Expiration runs at launch, on wake, when saving, and every
   15 minutes while open. Off clears saved history and keeps the latest result
   and any second clipboard result in memory until replaced, cleared or quit.
 - Only **Copy**, **System clipboard** and **Insert and copy** write the Mac
@@ -159,9 +180,9 @@ source, verifies its checksum, and links it into the Swift app. Models are separ
 
 | Command | What it checks |
 | --- | --- |
-| `bash Scripts/test.sh` | Cleanup, retention, session ordering, cloud request fixtures, simulated key events and audio conversion |
+| `bash Scripts/test.sh` | Cleanup, retention, session ordering, cloud request fixtures, simulated key events, sound decoding, cue timing and audio conversion |
 | `bash Scripts/integration.sh` | Downloads Base English into `.build` and transcribes synthetic macOS speech twice |
-| `bash Scripts/smoke.sh` | Runs the built app with isolated test data, renders each page and indicator, and checks simulated shortcut capture, isolated clipboards, transcription, dictionary, menu and deletion |
+| `bash Scripts/smoke.sh` | Runs the built app with isolated test data, renders each page and indicator, and checks the Dock and status item configuration, simulated Right Option taps, isolated clipboards, transcription, dictionary, menu and deletion |
 | `bash Scripts/package.sh` | Rebuilds, runs the app test, packages a ZIP with a SHA-256 checksum and launches the extracted copy |
 
 The tests use generated speech and never request microphone or Accessibility

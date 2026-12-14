@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0 · Mac preview
+
+- Put dictation, shortcut status, cleanup and output on the main screen. Move infrequent controls into Settings.
+- Add a Right Option preset, a tap counter that keeps the mic off, and an in-app fallback when global modifier access is unavailable.
+- Enable newly recorded shortcuts when saved. Previously disabled shortcuts remain off until enabled.
+- Show a Dock icon and a menu bar microphone with a Restore Menu Bar Icon command.
+- Add six locally generated sound cues, previews, volume, quick mute and an optional processing cue for slower results.
+
 ## 0.2.0 · Mac preview
 
 - Record custom shortcuts and individual modifier taps, or choose one of four presets.
