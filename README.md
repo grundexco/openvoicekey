@@ -7,7 +7,7 @@
 OpenVoiceKey is an open-source dictation app for Apple silicon Macs. Use it
 offline with Whisper or bring your own OpenAI or Google API key.
 
-[Download the Mac preview](https://github.com/grundexco/openvoicekey/releases/tag/v0.3.0) ·
+[Download the Mac preview](https://github.com/grundexco/openvoicekey/releases/tag/v0.4.0) ·
 [Build from source](#build-from-source) · [Privacy](#privacy) ·
 [Report a problem](https://github.com/grundexco/openvoicekey/issues)
 
@@ -15,22 +15,34 @@ offline with Whisper or bring your own OpenAI or Google API key.
 
 ## Get started
 
-Version 0.3.0 is an early preview for macOS 14 and later on Apple silicon.
+Version 0.4.0 is an early preview for macOS 14 and later on Apple silicon.
 The ZIP is ad hoc signed and has no Apple notarization. macOS may prevent a
 downloaded build from opening. You can also build it locally with the steps below.
 
-1. Open **Settings → Models → On device**. Download Base English for English
-   dictation or choose a multilingual model. Once downloaded, it works offline.
-2. Return to **Dictate**. Click the microphone, grant microphone access when
-   prompted, and speak. Click the stop button to finish. Copy the result or
-   review it in **History**.
-3. For a shortcut, click the key name and select **Use Right Option**. If
-   Right Option is already selected but marked **Off**, click **Enable**.
-   Choose **Test key** and tap twice. The counter should reach two with the
-   microphone off. Click **End test** to use the same taps to start and stop.
-4. To insert text directly, choose **Send to → Insert at cursor** and allow
-   Accessibility access. With **All apps** showing, place the cursor in a text
-   field with no selection and dictate using the shortcut.
+Open **Setup** in the sidebar. You can visit other pages while setting up.
+The app checks again when you return from System Settings.
+
+![Setup with sample permission states](docs/setup.png)
+
+1. Choose **Allow microphone** and download a model. Base English runs locally.
+   For other languages, open **Models** and choose a multilingual option.
+2. Choose **Shortcut & output** and click the shortcut name to choose a
+   preset or record a key. For a single modifier, try **Use Right Option**.
+   If it says **This window only**, use **Allow in other apps…** to request
+   Input Monitoring.
+3. For direct insertion, select **Allow Accessibility…** in Setup. Once
+   macOS grants access, choose **Use cursor**. Review and copy work without it.
+4. In **Setup**, click **Test key**. Tap twice. With direct insertion selected
+   and a global shortcut active, try this in an empty TextEdit field. Return to
+   Setup to see whether the app found a writable cursor. The test does not
+   record or type anything. Select **End test**.
+5. Focus a text field. Tap once to speak and again to finish. For manual
+   review, use the mic in **Dictate** and copy the result.
+
+If macOS still shows a permission as missing after an update, check the
+current build in System Settings, return to **Setup** and click **Check again**.
+An ad hoc build may need permission again. A shortcut that works in this
+window can still require additional access for other applications.
 
 Closing the window leaves the app running. Click its Dock icon to reopen it.
 Use the microphone in the menu bar or right-click the Dock icon for controls.
@@ -59,11 +71,13 @@ changes and aggregate event counts to ignore typing and clicks during a tap.
 Release within 1.5 seconds. Left and right Option are distinct. Caps Lock
 and Globe may still trigger system actions.
 
-**Settings → Indicator** defaults to a waveform below the Mac notch
+**Indicator** defaults to a waveform below the Mac notch
 or menu bar. Choose a level meter or compact timer, and any of six top and bottom
 positions. Use **Show preview** without starting the microphone. Drag the timer
 or waveform to save a custom location. If the display goes away, the indicator
-uses a remaining screen.
+uses a remaining screen. The indicator slides out from behind the menu bar
+and retracts when finished. It respects Reduce Motion. Upper positions hide
+the grip and still support dragging.
 
 | After dictation | Result |
 | --- | --- |
@@ -82,7 +96,7 @@ Mac clipboard leaves the slot intact.
 Start and stop have distinct mechanical key sounds. A quiet processing cue
 plays once if work takes longer than 650 ms. Completion, errors and cancellation
 each have their own sound. The app generates all six locally. Use the speaker
-on **Dictate** to mute them or **Settings → Sounds** to adjust volume, disable
+on **Dictate** to mute them or **Sounds** to adjust volume, disable
 the processing cue or preview individual sounds without using the microphone.
 
 ![Sound volume and previews](docs/sounds.png)
@@ -101,6 +115,22 @@ or `git hub => GitHub` for a phrase. Try the rules in the preview before recordi
 These rules run locally after recognition. The recognizer can still change
 punctuation or omit words. Light cleanup targets common English fillers.
 There is no automatic training on edits.
+
+## Temporary spelling hints
+
+In **Dictionary → Choose window…**, use the macOS picker to select a window
+you are comfortable sharing. OpenVoiceKey reads one image using Apple Vision
+on this Mac. Review the capitalized words it finds. Select up to eight and
+click **Use selected words** to give Whisper hints for one local take.
+Hints can steer recognition but cannot guarantee a spelling.
+
+![Dictionary and window spelling](docs/dictionary.png)
+
+The app does not save the image or the candidate list. Confirmed hints
+expire after five minutes or when the next take starts. Changing models,
+sleeping the Mac or closing the window clears them too. The hint list stays
+out of cloud requests. Words that appear in a resulting transcript follow
+normal history and output preferences.
 
 ## Model prompts
 
@@ -146,7 +176,8 @@ The model stays warm for two minutes after use.
 ## Privacy
 
 - The local provider is the default. There is no automatic cloud fallback.
-  No analytics, screen capture, keystroke logging, or background recording.
+  No analytics, keystroke logging, continuous screen capture or background recording.
+  A single window image is read only after you choose it for temporary spelling hints.
 - Audio is processed in memory. OpenVoiceKey saves no audio files from dictation.
   With a cloud provider selected, a finished recording is sent to that provider.
   Its charges and data policies apply. Cancelling after upload starts cannot
@@ -155,8 +186,7 @@ The model stays warm for two minutes after use.
   optional plain-text JSON history live under
   `~/Library/Application Support/OpenVoiceKey/`. The files are local and
   unencrypted by the app. System backups may include them.
-- History defaults to seven days and at most 500 transcripts. In **Settings →
-  Privacy** choose Off, 1, 7 or 30 days. Expiration runs at launch, on wake, when saving, and every
+- History defaults to seven days and at most 500 transcripts. In **Privacy** choose Off, 1, 7 or 30 days. Expiration runs at launch, on wake, when saving, and every
   15 minutes while open. Off clears saved history and keeps the latest result
   and any second clipboard result in memory until replaced, cleared or quit.
 - Only **Copy**, **System clipboard** and **Insert and copy** write the Mac
@@ -182,7 +212,7 @@ source, verifies its checksum, and links it into the Swift app. Models are separ
 | --- | --- |
 | `bash Scripts/test.sh` | Cleanup, retention, session ordering, cloud request fixtures, simulated key events, sound decoding, cue timing and audio conversion |
 | `bash Scripts/integration.sh` | Downloads Base English into `.build` and transcribes synthetic macOS speech twice |
-| `bash Scripts/smoke.sh` | Runs the built app with isolated test data, renders each page and indicator, and checks the Dock and status item configuration, simulated Right Option taps, isolated clipboards, transcription, dictionary, menu and deletion |
+| `bash Scripts/smoke.sh` | Runs the built app with isolated test data, renders each page and indicator, and checks the Dock and status item configuration, a two-tap Right Option session, permission fixtures, offscreen notch transitions, local OCR on generated text, isolated clipboards, transcription, dictionary, menu and deletion |
 | `bash Scripts/package.sh` | Rebuilds, runs the app test, packages a ZIP with a SHA-256 checksum and launches the extracted copy |
 
 The tests use generated speech and never request microphone or Accessibility
@@ -193,7 +223,7 @@ rebuild before running the smoke test.
 
 This first release targets Apple silicon. Live microphone capture, physical
 hotkey conflicts, text insertion across third-party apps, and paid provider
-calls need real-world testing. Windows and Linux are future targets.
+calls need real-world testing. The macOS window picker also needs a hands-on check. Windows and Linux are future targets.
 See the [test guide](CONTRIBUTING.md) before submitting a change.
 
 OpenVoiceKey is released under the [MIT license](LICENSE).

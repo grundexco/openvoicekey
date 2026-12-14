@@ -14,7 +14,7 @@ Use a disposable document and synthetic phrases. Do not include recordings,
 API keys, private dictations or screenshots of unrelated work in reports.
 
 1. With no microphone permission, verify that launching and browsing models
-   never prompts. Start a recording, decline access and verify recovery.
+   never prompts. Request access in Setup, decline it and verify recovery.
 2. Enable a non-modifier shortcut, press and hold it, then release. It should start once.
    A second press stops. Test another shortcut if the first conflicts.
 3. Dictate into an empty TextEdit document. Confirm the cursor receives the
@@ -48,6 +48,18 @@ API keys, private dictations or screenshots of unrelated work in reports.
 14. Preview each sound. Test mute, volume and a cancelled take. A fast result
     skips processing. A slower result plays one processing cue. Check that
     speaker playback does not create a spurious transcript on a silent take.
+
+15. Check Setup after an upgrade and in a new profile. With manual review
+    selected, microphone access and a working model should suffice. With cursor
+    output, check the global shortcut and Accessibility separately. Try Test key
+    with an empty TextEdit field. Verify the field remains empty.
+16. Choose a disposable window with fictional names under Dictionary. Cancel
+    once. Then select a word, confirm and check that it clears after one local
+    take, expiry, a change of provider, or closing the window. Run this test
+    only with content you intend to share.
+17. Preview the top indicator, stop and immediately restart the preview. Check
+    for a smooth reveal with no grip, no jump on a single click and no stale
+    dismissal. Drag to a custom location and check that the grip returns.
 
 Run the package script before tagging a release. Verify the archive, checksum,
 version, bundled license and privacy defaults. Document which tests actually ran.

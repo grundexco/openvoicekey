@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0 · Mac preview
+
+- Guide first launch and upgrades through microphone, model, shortcut and text insertion checks. Keep every page in one sidebar.
+- Check a writable cursor in shortcut test mode without recording or inserting. Keep a manual review option.
+- Handle duplicate modifier changes, retry disconnected listeners and keep the saved shortcut after registration conflicts.
+- Slide the indicator within a clipped panel, support interrupted transitions and hide the grip along the top edge.
+- Optionally select a single window and approve temporary spelling hints for one local Whisper dictation. No image files or background monitoring.
+
 ## 0.3.0 · Mac preview
 
 - Put dictation, shortcut status, cleanup and output on the main screen. Move infrequent controls into Settings.
