@@ -129,10 +129,14 @@ struct Store {
         guard fm.fileExists(atPath: file(name).path) else { return nil }
         return try JSONDecoder().decode(type, from: Data(contentsOf: file(name)))
     }
-    func keep(_ entries: [Entry], days: Int, now: Date = Date()) throws -> [Entry] {
-        let live = days <= 0 ? [] : Array(entries.filter {
+    static func retained(_ entries: [Entry], days: Int, now: Date) -> [Entry] {
+        guard [1, 7, 30].contains(days) else { return [] }
+        return Array(entries.lazy.filter {
             now.timeIntervalSince($0.date) < Double(days) * 86400
         }.prefix(500))
+    }
+    func keep(_ entries: [Entry], days: Int, now: Date = Date()) throws -> [Entry] {
+        let live = Self.retained(entries, days: days, now: now)
         if live.isEmpty {
             if fm.fileExists(atPath: file("history.json").path) { try fm.removeItem(at: file("history.json")) }
         } else {

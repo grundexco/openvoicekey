@@ -212,6 +212,15 @@ import Foundation
         precondition(Shortcut.capture(code: 49, flags: [.shift], characters: " ")?.label == "⇧ Space")
         precondition(Shortcut.capture(code: 0, flags: [.function], characters: "a") == nil)
         var taps = ModifierTap()
+        // A late duplicate down must not re-arm a long hold after typing.
+        for key: UInt16 in [58, 61] {
+            var hold = ModifierTap()
+            _ = hold.receive(code: key, flags: .option, count: 1, time: 0)
+            _ = hold.receive(code: key, flags: .option, count: 2, time: 1.51)
+            precondition(hold.receive(code: key, flags: [], count: 2, time: 1.52) == nil)
+            _ = hold.receive(code: key, flags: .option, count: 2, time: 2)
+            precondition(hold.receive(code: key, flags: [], count: 2, time: 2.08)?.code == UInt32(key))
+        }
         precondition(taps.receive(code: 61, flags: .option, count: 3, time: 0) == nil)
         precondition(taps.receive(code: 61, flags: [], count: 3, time: 0.1)?.label == "Right Option")
         precondition(taps.receive(code: 61, flags: .option, count: 3, time: 1) == nil)

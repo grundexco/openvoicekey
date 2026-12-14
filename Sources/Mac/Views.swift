@@ -453,7 +453,7 @@ struct MainView: View {
         }.card()
         HStack(spacing: 10) {
             Image(systemName: "rectangle.on.rectangle").foregroundStyle(theme.secondary)
-            Text("Optional · Pick one window for spelling hints.").font(.callout).foregroundStyle(theme.secondary)
+            Text("Optional · Add names and preferred spellings.").font(.callout).foregroundStyle(theme.secondary)
             Button("Dictionary") { app.page = .dictionary }.buttonStyle(.plain).foregroundStyle(accent)
         }
         Divider()
@@ -759,7 +759,9 @@ struct MainView: View {
         }.pickerStyle(.segmented).labelsHidden()
         Text(app.settings.cleanup.detail).foregroundStyle(theme.secondary)
         Divider()
+        #if WINDOW_SPELLING
         SpellingChooser(spelling: app.spelling, local: app.settings.provider == .local, accent: accent)
+        #endif
         Text("Names and spellings").font(.headline)
         Text("One per line, up to 250 rules. Use GitHub for capitalization or git hub => GitHub to replace a phrase.")
             .foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
@@ -1018,7 +1020,7 @@ struct MainView: View {
                 Text("Shortening retention deletes older entries immediately. Off clears saved history. The latest result and second clipboard can stay in memory until cleared, replaced or quit.")
                     .fixedSize(horizontal: false, vertical: true).foregroundStyle(theme.secondary)
                 Divider()
-                Label("No saved recordings or analytics. Window spelling is opt-in.", systemImage: "lock.shield")
+                Label("No saved recordings or analytics.", systemImage: "lock.shield")
                 Text(app.settings.provider == .local ? "On-device transcription is selected. Switching to a cloud provider sends new recordings to that provider." :
                      "New recordings go to " + app.settings.provider.rawValue + ". Cancelling can’t recall audio already sent.").foregroundStyle(theme.secondary)
                 Text("System clipboard contents are managed by macOS and aren’t removed when history expires.")
@@ -1045,6 +1047,7 @@ private struct SpellingNotice: View {
     }
 }
 
+#if WINDOW_SPELLING
 private struct SpellingChooser: View {
     @Environment(\.colorScheme) private var scheme
     private var theme: OVKTheme { OVKTheme(scheme: scheme) }
@@ -1092,3 +1095,4 @@ private struct SpellingChooser: View {
         }.card()
     }
 }
+#endif

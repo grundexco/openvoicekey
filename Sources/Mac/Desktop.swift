@@ -37,7 +37,11 @@ struct ModifierTap {
 
     mutating func receive(code: UInt16, flags: NSEvent.ModifierFlags, count: UInt32, time: TimeInterval) -> KeyChord? {
         let active = flags.intersection([.control, .shift, .option, .command, .function])
-        if let prior = down, time - prior.time > 1.5 { down = nil }
+        if let prior = down, !(0...1.5).contains(time - prior.time) {
+            down = nil
+            blocked = !active.isEmpty
+            return nil
+        }
         if blocked {
             if active.isEmpty { blocked = false }
             return nil
@@ -379,8 +383,9 @@ final class Shortcut {
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
               pid != ProcessInfo.processInfo.processIdentifier, AXIsProcessTrusted() else { return nil }
         var window: AXUIElement?
+        var field: AXUIElement?
         return StopDestination(pid: pid, front: { NSWorkspace.shared.frontmostApplication?.processIdentifier }) {
-            Cursor.probe(pid: pid, window: &window, allowPaste: allowPaste)
+            Cursor.probe(pid: pid, window: &window, pinnedField: &field, allowPaste: allowPaste)
         }
     }
 
@@ -431,24 +436,24 @@ private struct Cursor {
         return (value as! AXUIElement)
     }
 
-    @MainActor static func probe(pid: pid_t, window: inout AXUIElement?, allowPaste: Bool) -> StopDestination.Probe {
+    @MainActor static func probe(pid: pid_t, window: inout AXUIElement?, pinnedField: inout AXUIElement?, allowPaste: Bool) -> StopDestination.Probe {
         var rejected = false
-        guard let cursor = read(pid: pid, window: &window, rejected: &rejected) else {
+        guard let cursor = read(pid: pid, window: &window, pinnedField: &pinnedField, rejected: &rejected) else {
             return rejected ? .blocked : .pending
         }
         guard cursor.writable || allowPaste else { return .blocked }
         return .ready(InsertionTarget.make(cursor, allowPaste: allowPaste))
     }
 
-    @MainActor private static func read(pid: pid_t, window: inout AXUIElement?, rejected: inout Bool) -> Self? {
+    @MainActor private static func read(pid: pid_t, window: inout AXUIElement?, pinnedField: inout AXUIElement?, rejected: inout Bool) -> Self? {
         rejected = true
         guard AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
               NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return nil }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.15)
-        let focusedWindow = element(app, kAXFocusedWindowAttribute)
+        guard let focusedWindow = element(app, kAXFocusedWindowAttribute) else { return nil }
         if let prior = window {
-            guard let focusedWindow, CFEqual(prior, focusedWindow) else { return nil }
+            guard CFEqual(prior, focusedWindow) else { return nil }
         } else { window = focusedWindow }
         rejected = false
         guard let field = element(app, kAXFocusedUIElementAttribute) else { return nil }
@@ -466,6 +471,10 @@ private struct Cursor {
             rejected = false
             return nil
         }
+        // A browser may expose a field before its caret. Never let the
+        // retry for that caret land on a second field in the same window.
+        if let previous = pinnedField, !CFEqual(previous, field) { return nil }
+        pinnedField = field
         guard let range = attribute(field, kAXSelectedTextRangeAttribute),
               CFGetTypeID(range) == AXValueGetTypeID() else {
             rejected = ![kAXTextAreaRole, kAXTextFieldRole, "AXSearchField"].contains(role)
@@ -483,7 +492,8 @@ private struct Cursor {
     @MainActor func matches() -> Bool {
         var expected = window
         var rejected = false
-        guard let now = Self.read(pid: pid, window: &expected, rejected: &rejected),
+        var pinned: AXUIElement? = element
+        guard let now = Self.read(pid: pid, window: &expected, pinnedField: &pinned, rejected: &rejected),
               CFEqual(now.element, element), now.offset == offset else { return false }
         return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid && !IsSecureEventInputEnabled()
     }
@@ -508,7 +518,8 @@ private struct Cursor {
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
               pid != ProcessInfo.processInfo.processIdentifier else { return nil }
         var window: AXUIElement?
-        guard case .ready(let target) = Cursor.probe(pid: pid, window: &window, allowPaste: allowPaste) else { return nil }
+        var field: AXUIElement?
+        guard case .ready(let target) = Cursor.probe(pid: pid, window: &window, pinnedField: &field, allowPaste: allowPaste) else { return nil }
         return target
     }
 
@@ -531,6 +542,21 @@ private struct Cursor {
     }
 
     func insert(_ text: String, fallback: Bool, board: NSPasteboard, copiedAt: Int? = nil) -> Outcome {
+        route(text, fallback: fallback, copiedAt: copiedAt, generation: { board.changeCount }) {
+            guard let temporary = TemporaryPaste(board, text: text) else { return .blocked }
+            guard matches(), temporary.current, paste() else {
+                temporary.restore()
+                return .blocked
+            }
+            temporary.restoreAfterPaste()
+            return .pasteSent
+        }
+    }
+
+    // A transport boundary keeps the write policy deterministic with private
+    // or in-memory clipboard fixtures, without posting any global events.
+    func route(_ text: String, fallback: Bool, copiedAt: Int?, generation: () -> Int,
+               temporaryPaste: () -> Outcome) -> Outcome {
         guard !text.isEmpty, matches() else { return .blocked }
         // With a persistent copy or web editor, use the app’s own paste
         // handler first. Never try a second write after sending a command.
@@ -544,16 +570,10 @@ private struct Cursor {
         }
         guard fallback, matches() else { return .blocked }
         if let copiedAt {
-            guard board.changeCount == copiedAt else { return .blocked }
+            guard generation() == copiedAt else { return .blocked }
             return paste() ? .pasteSent : .blocked
         }
-        guard let temporary = TemporaryPaste(board, text: text) else { return .blocked }
-        guard matches(), temporary.current, paste() else {
-            temporary.restore()
-            return .blocked
-        }
-        temporary.restoreAfterPaste()
-        return .pasteSent
+        return temporaryPaste()
     }
 }
 

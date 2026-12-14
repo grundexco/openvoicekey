@@ -1,10 +1,12 @@
 import AppKit
+#if WINDOW_SPELLING
 import ScreenCaptureKit
+#endif
 import Vision
 
 // One window, one frame, only on an explicit user action. No capture stream,
 // display enumeration, recording permission preflight or on-disk images.
-@MainActor final class WindowSpelling: NSObject, ObservableObject, SCContentSharingPickerObserver {
+@MainActor final class WindowSpelling: NSObject, ObservableObject {
     @Published private(set) var busy = false
     @Published private(set) var choices: [String] = []
     @Published private(set) var message = ""
@@ -14,6 +16,7 @@ import Vision
     private var expiry: Task<Void, Never>?
     private var observerInstalled = false
 
+    #if WINDOW_SPELLING
     func choose() {
         guard !busy else { return }
         clear()
@@ -39,11 +42,15 @@ import Vision
         picker.isActive = false
     }
 
+    #endif
+
     func clear() {
         token = nil
         expiry?.cancel()
         expiry = nil
+        #if WINDOW_SPELLING
         detach()
+        #endif
         busy = false
         message = ""
         choices = []
@@ -74,6 +81,7 @@ import Vision
         return once
     }
 
+    #if WINDOW_SPELLING
     nonisolated func contentSharingPicker(_ picker: SCContentSharingPicker, didCancelFor stream: SCStream?) {
         Task { @MainActor [weak self] in
             if self?.observerInstalled == true { self?.clear() }
@@ -115,6 +123,8 @@ import Vision
         }
     }
 
+    #endif
+
     func offer(_ words: [String]) {
         choices = words
         message = words.isEmpty ? "No capitalized words found in that window." : ""
@@ -133,3 +143,7 @@ import Vision
         return Spelling.candidates((request.results ?? []).compactMap { $0.topCandidates(1).first?.string })
     }
 }
+
+#if WINDOW_SPELLING
+extension WindowSpelling: SCContentSharingPickerObserver {}
+#endif
