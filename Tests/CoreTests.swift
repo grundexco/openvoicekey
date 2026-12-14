@@ -82,6 +82,13 @@ import Foundation
         let point = IndicatorOptions().origin(size: CGSize(width: 256, height: 50),
             visible: CGRect(x: 80, y: 0, width: 1976, height: 1290), safeTop: 1291, notchCenter: 1028)
         precondition(point.x + 128 == 1028 && point.y + 50 == 1291)
+        var options = try JSONDecoder().decode(IndicatorOptions.self, from: Data(#"{"position":"Below the notch","style":"Compact","x":0.5,"y":0.5}"#.utf8))
+        precondition(options.menuIcon == .waveform && options.style == .minimal)
+        for icon in MenuIcon.allCases {
+            options.menuIcon = icon
+            let decoded = try JSONDecoder().decode(IndicatorOptions.self, from: JSONEncoder().encode(options))
+            precondition(decoded == options && decoded.menuIcon == icon)
+        }
         precondition(Settings().output == .cursor && Settings().pasteFallback)
         print("PASS · hardware notch alignment with a side Dock, dragging only in Custom preview")
         precondition(Set(Cue.allCases.map(\.filename)).count == 6)

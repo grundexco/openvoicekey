@@ -947,7 +947,9 @@ struct MainView: View {
             }.disabled(!app.settings.sound.enabled || app.settings.sound.volume == 0)
             Text(app.settings.sound.profile == .felt ?
                  "Felt uses a soft key press and a lighter rebound. Previews keep the microphone off." :
-                 "Glass uses rounded notes that rise to start and fall to stop. Previews keep the microphone off.")
+                 app.settings.sound.profile == .glass ?
+                 "Glass uses rounded notes that rise to start and fall to stop. Previews keep the microphone off." :
+                 "Ceramic pairs a muted key press with a short, clear note. Previews keep the microphone off.")
                 .foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
         case .recording:
             VStack(alignment: .leading, spacing: 12) {
@@ -990,15 +992,21 @@ struct MainView: View {
                     .foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
             }.card()
             HStack {
-                Label(app.menuIconAvailable ? "Waveform in the menu bar" : "Menu bar icon hidden", systemImage: "waveform")
-                Spacer()
+                Text(app.menuIconAvailable ? "Menu bar icon" : "Menu bar icon hidden")
+                Picker("Menu bar icon", selection: app.binding(\.badge.menuIcon)) {
+                    ForEach(MenuIcon.allCases, id: \.self) { icon in
+                        Image(nsImage: icon.image).renderingMode(.template)
+                            .accessibilityLabel(icon.rawValue).help(icon.rawValue).tag(icon)
+                    }
+                }.labelsHidden().pickerStyle(.segmented).frame(width: 172)
+                Spacer(minLength: 4)
                 if !app.menuIconAvailable, let url = URL(string: "x-apple.systempreferences:com.apple.ControlCenter-Settings.extension") {
                     Button("Menu Bar Settings…") { NSWorkspace.shared.open(url) }
                 }
                 Button("Restore icon") { app.resetStatusItem?() }
             }
             Text(app.menuIconAvailable ?
-                 "Close the window to keep only the waveform. Choose Show dictation to bring back the Dock icon." :
+                 "Choose an icon for the menu bar. While recording, it changes to Stop. Press Esc twice to discard a take." :
                  "Check Menu Bar → Allow in the Menu Bar for OpenVoiceKey. If absent, quit and reopen it from Finder. The Dock icon stays available while the waveform is hidden.")
                 .font(.caption).foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
         case .privacy:

@@ -1,6 +1,51 @@
 import AppKit
 import SwiftUI
 
+extension MenuIcon {
+    private static let images: [MenuIcon: NSImage] = {
+        var images = [MenuIcon: NSImage]()
+        for icon in MenuIcon.allCases {
+            let image: NSImage
+            switch icon {
+            case .waveform: image = waveIcon
+            case .key: image = keyIcon
+            case .microphone, .bubble:
+                let name = icon == .microphone ? "mic.fill" : "text.bubble.fill"
+                image = NSImage(systemSymbolName: name, accessibilityDescription: icon.rawValue)?
+                    .withSymbolConfiguration(.init(pointSize: 15, weight: .medium)) ?? waveIcon
+            }
+            image.isTemplate = true
+            images[icon] = image
+        }
+        return images
+    }()
+    var image: NSImage { Self.images[self] ?? Self.waveIcon }
+
+    private static let keyIcon = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+        NSColor.black.setStroke()
+        let edge = NSBezierPath(roundedRect: NSRect(x: 0.9, y: 1.9, width: 16.2, height: 14.2),
+                                xRadius: 3.6, yRadius: 3.6)
+        edge.lineWidth = 1.6
+        edge.stroke()
+        NSColor.black.setFill()
+        for (i, h) in [4, 8, 5].enumerated() {
+            let bar = NSRect(x: 4.75 + 3.25 * CGFloat(i), y: (18 - CGFloat(h)) / 2, width: 1.9, height: CGFloat(h))
+            NSBezierPath(roundedRect: bar, xRadius: 0.95, yRadius: 0.95).fill()
+        }
+        return true
+    }
+
+    private static let waveIcon = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+        NSColor.black.setFill()
+        for (index, h) in [5, 12, 17, 10, 6].enumerated() {
+            let bar = NSRect(x: 1 + 3.5 * CGFloat(index), y: (18 - CGFloat(h)) / 2, width: 2, height: CGFloat(h))
+            NSBezierPath(roundedRect: bar, xRadius: 1, yRadius: 1).fill()
+        }
+        return true
+    }
+
+}
+
 private final class Grip: NSView {
     private var offset = CGPoint.zero
     private var pressedAt = CGPoint.zero
@@ -51,22 +96,27 @@ extension NSScreen {
     @Published var phase = Phase.idle
     @Published var status = ""
     @Published var elapsed = "0:00"
-    @Published var level: Double = 0
+    @Published private(set) var trace = Array(repeating: 0.0, count: 13)
     @Published var message: BadgeMessage?
     @Published var confirmingCancel = false
     func update(_ app: Controller) {
         guard !app.idle || app.previewing || app.badgeMessage != nil else { return }
         if options != app.settings.badge { options = app.settings.badge }
+        if app.phase == .starting || (app.phase == .listening && phase != .listening) {
+            trace = Array(repeating: 0, count: 13)
+        }
         preview = app.previewing
         phase = app.phase
         status = app.statusText
         message = app.badgeMessage
         confirmingCancel = app.confirmingCancel
-        meter(app.time, app.level)
+        if elapsed != app.time { elapsed = app.time }
     }
     func meter(_ time: String, _ amplitude: Double) {
         if time != elapsed { elapsed = time }
-        level = amplitude
+        let value = amplitude.isFinite ? min(1, max(0, amplitude)) : 0
+        guard trace.last != value || trace.contains(where: { $0 != value }) else { return }
+        trace = Array(trace.dropFirst()) + [value]
     }
 }
 
@@ -127,7 +177,6 @@ struct RecordingBadge: View {
     let app: Controller
     @ObservedObject var display: BadgeDisplay
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var hovering = false
     private var style: BadgeStyle { display.options.style }
     private var isNotch: Bool { display.options.position == .notch }
     private var movable: Bool { display.options.canDrag(preview: display.preview) }
@@ -144,7 +193,7 @@ struct RecordingBadge: View {
                 Text("Esc again to cancel").font(.system(size: 12, weight: .semibold))
                     .lineLimit(1).minimumScaleFactor(0.85).accessibilityLabel("Press Escape again to cancel dictation")
                 Spacer(minLength: 0)
-                close("Discard dictation") { app.cancel() }
+                if display.phase == .listening { stopControl }
             } else if let message = display.message, message.isTrial {
                 Image(systemName: message == .keyPassed ? "checkmark.circle.fill" : "keyboard")
                     .foregroundStyle(OVKTheme.amber)
@@ -177,13 +226,7 @@ struct RecordingBadge: View {
                             .shadow(color: display.preview ? .clear : OVKTheme.amber.opacity(0.45), radius: 3)
                             .accessibilityHidden(true)
                         Text(display.preview ? "Preview" : display.elapsed).font(.system(size: 12, weight: .medium)).monospacedDigit().fixedSize()
-                        if style != .minimal {
-                            TimelineView(.animation(minimumInterval: 1 / 60, paused: reduceMotion)) { context in
-                                let t = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate
-                                let energy = display.preview ? (reduceMotion ? 0.55 : 0.5 + sin(t * 3) * 0.30) : display.level
-                                visual(time: t, level: energy)
-                            }
-                        }
+                        liveLevels
                     } else {
                         ProgressView().controlSize(.small)
                         Text(display.status).font(.system(size: 12, weight: .semibold)).lineLimit(1)
@@ -200,39 +243,33 @@ struct RecordingBadge: View {
                 if display.preview {
                     Button("Done") { app.preview(false) }.foregroundStyle(OVKTheme.ivory)
                 } else {
-                    if display.phase == .listening {
-                        Button { app.toggle() } label: {
-                            Circle().fill(OVKTheme.amber.gradient).frame(width: 25, height: 25)
-                                .overlay(RoundedRectangle(cornerRadius: 2.3).fill(OVKTheme.charcoal).frame(width: 9, height: 9))
-                        }.help("Stop and transcribe").accessibilityLabel("Stop and transcribe")
-                    }
-                    close(app.escapeAcrossApps ? "Discard dictation · Esc twice" : "Discard dictation") { app.cancel() }
+                    if display.phase == .listening { stopControl }
                 }
             }
         }.buttonStyle(.plain).font(.callout.bold()).foregroundStyle(OVKTheme(scheme: .dark).ink)
             .padding(.horizontal, isNotch ? 10 : 14)
             .frame(width: rect.width, height: rect.height)
             .background(BadgeMaterial(shape: BadgeOutline(docked: isNotch))).colorScheme(.dark)
-            .onHover { inside in
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) { hovering = inside }
-            }
     }
 
-    // Keep the waveform optically centered independently of both buttons.
+    private var stopControl: some View {
+        Button {
+            if display.preview { app.preview(false) } else { app.toggle() }
+        } label: {
+            Circle().fill(Color(red: 0.95, green: 0.235, blue: 0.25)).frame(width: 20, height: 20)
+                .overlay(RoundedRectangle(cornerRadius: 1.9).fill(.white).frame(width: 8, height: 8))
+                .frame(width: 26, height: 30).contentShape(Rectangle())
+        }
+        .help(display.preview ? "End preview" : "Stop and transcribe")
+        .accessibilityLabel(display.preview ? "End preview" : "Stop and transcribe")
+    }
+
+    // The timer and stop control never move when a level changes.
     private var dockedControls: some View {
         let recording = display.preview || display.phase == .listening
         return ZStack {
             if recording || display.phase == .starting {
-                if style == .minimal {
-                    Text(display.preview ? "0:00" : display.elapsed)
-                        .font(.system(size: 13, weight: .medium)).monospacedDigit()
-                } else {
-                    TimelineView(.animation(minimumInterval: 1 / 60, paused: reduceMotion)) { context in
-                        let t = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate
-                        let value = display.preview ? (reduceMotion ? 0.5 : 0.42 + 0.27 * sin(t * 3.1)) : display.level
-                        dockedWave(time: t, energy: value)
-                    }
-                }
+                liveLevels
             } else {
                 HStack(spacing: 7) {
                     ProgressView().controlSize(.mini)
@@ -246,41 +283,49 @@ struct RecordingBadge: View {
         .accessibilityLabel(display.preview ? "Recording preview" : display.status)
         .accessibilityValue(display.elapsed)
         .overlay(alignment: .leading) {
-            if !display.preview {
-                close("Discard dictation") { app.cancel() }
-                    .opacity(hovering || !recording ? 1 : 0)
-                    .allowsHitTesting(hovering || !recording)
+            if recording || display.phase == .starting {
+                Text(display.preview ? "0:00" : display.elapsed)
+                    .font(.system(size: 12, weight: .medium)).monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.9)).padding(.leading, 5)
+                    .accessibilityHidden(true)
             }
         }
         .overlay(alignment: .trailing) {
-            if recording {
-                Button {
-                    if display.preview { app.preview(false) } else { app.toggle() }
-                } label: {
-                    Circle().fill(Color(red: 0.95, green: 0.235, blue: 0.25)).frame(width: 20, height: 20)
-                        .overlay(RoundedRectangle(cornerRadius: 1.9).fill(.white).frame(width: 8, height: 8))
-                        .frame(width: 26, height: 30).contentShape(Rectangle())
-                }
-                .help(display.preview ? "End preview" : "Stop and transcribe · " + display.elapsed)
-                .accessibilityLabel(display.preview ? "End preview" : "Stop and transcribe")
-            }
+            if recording { stopControl }
         }
     }
 
-    private func dockedWave(time: Double, energy: Double) -> some View {
-        let level = min(max(energy, 0), 1)
-        return HStack(spacing: 2.5) {
-            ForEach(0..<9, id: \.self) { index in
-                let distance = abs(Double(index - 4)) / 4
-                let ripple = 0.60 + 0.40 * sin(time * 8.4 + Double(index) * 1.15)
-                let height = 3.7 + (1 - distance * 0.76) * (3 + ripple * 13) * level
-                let meter = style == .meter
-                Capsule().fill(Color.white.opacity(meter && level * 9 < Double(index + 1) ? 0.28 : 1))
-                    .frame(width: 3, height: meter ? Double(5 + index) : height)
+    @ViewBuilder private var liveLevels: some View {
+        if display.preview {
+            // Only the microphone-off preview generates an artificial signal.
+            TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { clock in
+                let t = reduceMotion ? 0 : clock.date.timeIntervalSinceReferenceDate
+                levels((0..<13).map { n in
+                    let sample = t + 0.04 * Double(n)
+                    return 0.08 + 0.77 * abs(sin(5 * sample) * cos(12 * sample))
+                })
+            }
+        } else {
+            levels(display.trace)
+                .animation(reduceMotion ? nil : .linear(duration: 0.042), value: display.trace)
+        }
+    }
+
+    private func levels(_ values: [Double]) -> some View {
+        let count = style == .minimal ? 7 : (style == .meter ? 11 : 13)
+        let meter = style == .meter
+        let intensity = values.last ?? 0
+        return HStack(spacing: style == .minimal ? 2 : 2.5) {
+            ForEach(0..<count, id: \.self) { index in
+                let amplitude = values[values.count - count + index]
+                let height = meter ? Double(5 + index) : 3.5 + amplitude * (style == .minimal ? 12 : 17)
+                let lit = !meter || Double(index) < intensity * Double(count)
+                Capsule().fill(Color.white.opacity(lit ? 1 : 0.24))
+                    .frame(width: 3, height: height)
             }
         }
-        .frame(height: 23)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.095), value: display.level)
+        .frame(height: 22)
+        .accessibilityHidden(true)
     }
 
     private func close(_ name: String, action: @escaping () -> Void) -> some View {
@@ -290,31 +335,21 @@ struct RecordingBadge: View {
         }.help(name).accessibilityLabel(name)
     }
 
-    private func visual(time: Double, level: Double) -> some View {
-        HStack(spacing: 2) {
-            ForEach(0..<12, id: \.self) { n in
-                let wave = 0.45 + 0.55 * abs(sin(Double(n) * 0.77 + time * 7))
-                let height = style == .waveform ? 4 + 20 * wave * level : Double(n + 5)
-                Capsule().fill(style == .meter && level * 12 < Double(n + 1) ? Color.white.opacity(0.19) : (display.preview ? OVKTheme.ivory : OVKTheme.amber))
-                    .frame(width: 3, height: height)
-            }
-        }.frame(width: 60, height: 25)
-            .animation(reduceMotion ? nil : .linear(duration: 0.105), value: display.level)
-            .accessibilityHidden(true)
-    }
 }
 
-// AppKit owns an unflipped clipping view and an independent motion layer.
-// SwiftUI can redraw or replace its glass without resetting the transform.
+// Expand a mask from the top edge of the window. The controls stay in their
+// final positions. Core Animation owns the reveal independently of meter updates.
 @MainActor final class BadgeMotion {
+    private let aperture = CALayer()
     private var surface: NSView?
     private var retirement: Task<Void, Never>?
-    private let motionKey = "reveal"
+    private let reveal = "reveal"
+    private let controls = "controls"
     private(set) var shown = false
     private var lastAnimated = false
 
     func host(_ badge: RecordingBadge) -> NSView {
-        let crop = NSView(frame: NSRect(x: 0, y: 0, width: 252, height: 50))
+        let crop = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 38))
         crop.wantsLayer = true
         crop.layer?.masksToBounds = true
         let stage = NSView(frame: crop.bounds)
@@ -328,58 +363,95 @@ struct RecordingBadge: View {
         stage.addSubview(view)
         crop.addSubview(stage)
         surface = stage
+        aperture.backgroundColor = NSColor.black.cgColor
+        aperture.cornerRadius = 18
+        aperture.cornerCurve = .continuous
+        aperture.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        aperture.anchorPoint = CGPoint(x: 0.5, y: 1)
         return crop
     }
 
-    static func hiddenTransform(_ height: CGFloat) -> CATransform3D {
-        // Start inside the camera housing. The top stays behind the clip edge.
-        // Keep width fixed for every frame so there is never a bright seam.
-        CATransform3DMakeTranslation(0, height + 1, 0)
+    private func reset() {
+        aperture.removeAnimation(forKey: reveal)
+        surface?.layer?.removeAnimation(forKey: controls)
+        surface?.layer?.opacity = 1
+        surface?.superview?.layer?.mask = nil
+        surface?.superview?.layer?.backgroundColor = nil
     }
 
-    private func slide(_ panel: NSPanel, entering: Bool, reversing: Bool) {
-        guard let layer = surface?.layer else { return }
-        let hidden = Self.hiddenTransform(panel.frame.height)
-        let from = (reversing ? layer.presentation()?.transform : nil) ?? (entering ? hidden : CATransform3DIdentity)
-        let end = entering ? CATransform3DIdentity : hidden
-        let glide = CABasicAnimation(keyPath: "transform")
-        glide.fromValue = NSValue(caTransform3D: from)
-        glide.toValue = NSValue(caTransform3D: end)
-        let travel = min(1, abs(from.m42 - end.m42) / hidden.m42)
-        glide.duration = (entering ? 0.335 : 0.218) * max(0.36, sqrt(travel))
-        glide.timingFunction = entering ? CAMediaTimingFunction(controlPoints: 0.28, 0.05, 0.16, 1) :
-            CAMediaTimingFunction(controlPoints: 0.38, 0, 0.62, 1)
-        glide.fillMode = .both
-        glide.isRemovedOnCompletion = entering
-        layer.add(glide, forKey: motionKey)
+    private func prepare(_ frame: CGRect, closed: Bool) {
+        guard let crop = surface?.superview?.layer else { return }
+        aperture.contentsScale = crop.contentsScale
+        aperture.position = CGPoint(x: frame.width / 2, y: frame.height)
+        aperture.bounds = CGRect(x: 0, y: 0, width: frame.width, height: closed ? 0 : frame.height)
+        crop.mask = aperture
+        crop.backgroundColor = NSColor.black.cgColor
+        surface?.layer?.opacity = closed ? 0 : 1
     }
 
-    var visibleOffset: CGFloat? { surface?.layer?.presentation()?.transform.m42 }
-    var animating: Bool { surface?.layer?.animation(forKey: motionKey) != nil }
+    private func animate(height: CGFloat, entering: Bool) {
+        guard let layer = surface?.layer, height > 0 else { return }
+        let current = aperture.presentation()?.bounds ?? aperture.bounds
+        let alpha = layer.presentation()?.opacity ?? layer.opacity
+        let end: CGFloat = entering ? height : 0
+        let fraction = min(1, abs(end - current.height) / height)
+        let duration = (entering ? 0.39 : 0.22) * max(0.35, sqrt(fraction))
+        let growth = CABasicAnimation(keyPath: "bounds")
+        growth.fromValue = NSValue(rect: current)
+        growth.toValue = NSValue(rect: CGRect(x: 0, y: 0, width: aperture.bounds.width, height: end))
+        growth.duration = duration
+        growth.timingFunction = entering ? CAMediaTimingFunction(controlPoints: 0.22, 0.49, 0.22, 1) :
+            CAMediaTimingFunction(controlPoints: 0.44, 0, 0.68, 0.8)
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = alpha
+        fade.toValue = entering ? 1 : 0
+        fade.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) + (entering ? duration * 0.17 : 0)
+        fade.duration = duration * (entering ? 0.62 : 0.46)
+        fade.fillMode = .backwards
+        fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        aperture.bounds.size.height = end
+        layer.opacity = entering ? 1 : 0
+        aperture.add(growth, forKey: reveal)
+        layer.add(fade, forKey: controls)
+        CATransaction.commit()
+        CATransaction.flush()
+    }
+
+    var visibleHeight: CGFloat? { aperture.presentation()?.bounds.height }
+    var anchored: Bool {
+        guard let crop = surface?.superview, !crop.isFlipped, crop.layer?.mask === aperture else { return false }
+        return aperture.anchorPoint.y == 1 && aperture.position.y == crop.bounds.height
+    }
+    var animating: Bool { aperture.animation(forKey: reveal) != nil }
 
     func show(_ panel: NSPanel, at frame: CGRect, animated: Bool, present: Bool = true) {
         let returning = retirement != nil
         retirement?.cancel()
         retirement = nil
-        if panel.frame != frame { panel.setFrame(frame, display: false) }
+        let moved = panel.frame != frame
+        if moved { panel.setFrame(frame, display: false) }
+        let shouldAnimate = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         panel.ignoresMouseEvents = false
-        let animate = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if shown && (!present || panel.isVisible) {
-            if !animate { surface?.layer?.removeAnimation(forKey: motionKey) }
-            lastAnimated = animate
-            return
-        }
+        if shown && (!present || panel.isVisible) && !moved && lastAnimated == shouldAnimate { return }
+        let starting = !shown || (present && !panel.isVisible)
         shown = true
-        lastAnimated = animate
-        panel.contentView?.layoutSubtreeIfNeeded()
-        panel.displayIfNeeded()
+        lastAnimated = shouldAnimate
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if animate { slide(panel, entering: true, reversing: returning) }
-        else { surface?.layer?.removeAnimation(forKey: motionKey) }
+        if !returning || !shouldAnimate || moved {
+            reset()
+            if shouldAnimate { prepare(frame, closed: starting) }
+        }
+        panel.contentView?.layoutSubtreeIfNeeded()
+        panel.displayIfNeeded()
         if present && !panel.isVisible { panel.orderFrontRegardless() }
         CATransaction.commit()
+        // Commit a closed mask before starting the clock. Ordering a cold
+        // window can take an unpredictable amount of time on its first frame.
         CATransaction.flush()
+        if starting && shouldAnimate { animate(height: frame.height, entering: true) }
     }
 
     func hide(_ panel: NSPanel, animated: Bool) {
@@ -388,15 +460,15 @@ struct RecordingBadge: View {
         panel.ignoresMouseEvents = true
         guard animated, lastAnimated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             panel.orderOut(nil)
-            surface?.layer?.removeAnimation(forKey: motionKey)
+            reset()
             return
         }
-        slide(panel, entering: false, reversing: true)
+        animate(height: panel.frame.height, entering: false)
         retirement = Task { [weak self, weak panel] in
-            do { try await Task.sleep(for: .milliseconds(235)) } catch { return }
+            do { try await Task.sleep(for: .milliseconds(245)) } catch { return }
             guard let self, !self.shown else { return }
             panel?.orderOut(nil)
-            self.surface?.layer?.removeAnimation(forKey: self.motionKey)
+            self.reset()
             self.retirement = nil
         }
     }

@@ -25,6 +25,10 @@ enum BadgePosition: String, CaseIterable, Codable {
     case bottomLeft = "Bottom left", bottom = "Bottom center", bottomRight = "Bottom right", custom = "Custom"
 }
 
+enum MenuIcon: String, CaseIterable, Codable {
+    case waveform = "Waveform", microphone = "Microphone", key = "Key", bubble = "Speech"
+}
+
 enum BadgeStyle: String, CaseIterable, Codable {
     case waveform = "Waveform", meter = "Level meter", minimal = "Compact"
 }
@@ -33,6 +37,11 @@ struct IndicatorOptions: Codable, Equatable {
     var position = BadgePosition.notch
     func canDrag(preview: Bool) -> Bool { preview && position == .custom }
     var style = BadgeStyle.waveform
+    private var savedIcon: MenuIcon?
+    var menuIcon: MenuIcon {
+        get { savedIcon ?? .waveform }
+        set { savedIcon = newValue }
+    }
     var x = 0.5
     var y = 0.5
     var displayID: UInt32?

@@ -54,8 +54,9 @@ API keys, private dictations or screenshots of unrelated work in reports.
     red button and verify the Dock icon disappears. Choose Show dictation
     to restore it. Repeat with ⌘W. When macOS hides the item, check that
     the Dock remains available. The automated menu fixture cannot establish
-    visibility on the user’s desktop.
-14. Preview all six sounds in Felt and Glass. Test mute, volume and a cancelled take. A fast result
+    visibility on the user’s desktop. Check that all four icon choices
+    update the same item and survive a relaunch.
+14. Preview all six sounds in Felt, Glass and Ceramic. Test mute, volume and a cancelled take. A fast result
     skips processing. A slower result plays one processing cue. Check that
     speaker playback does not create a spurious transcript on a silent take.
 
@@ -67,7 +68,9 @@ API keys, private dictations or screenshots of unrelated work in reports.
     once. Then select a word, confirm and check that it clears after one local
     take, expiry, a change of provider, or closing the window. Run this test
     only with content you intend to share.
-17. Preview the top indicator, stop and immediately restart the preview. Check
+17. Preview the top indicator, stop and immediately restart the preview.
+    In Compact, verify the timer stays visible, actual input levels change
+    with speech and hovering reveals no extra recording button. Check
     for a smooth reveal with no grip, no jump on a single click and no stale
     dismissal. Check that only Custom preview can be dragged. Try a side Dock, Reduce Motion and Reduce Transparency.
 

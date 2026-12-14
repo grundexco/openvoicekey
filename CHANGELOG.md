@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.0 · Mac preview (unreleased)
+
+- Display elapsed time and audio levels together in all three styles. Keep one stop button while recording. Double Escape and the menu still discard a take.
+- Reveal the notch panel from a fixed top edge. Start the audio engine off the main thread and preserve short peaks between meter updates.
+- Choose a waveform, microphone, key or speech bubble from Indicator. Keep the existing menu item and its placement.
+- Add six original Ceramic cues alongside Felt and Glass. Preserve the existing sound and volume choices.
+
 ## 0.8.0 · Mac preview (unreleased)
 
 - Find the waveform in the right-hand menu bar. Open Sounds, Indicator or shortcut settings directly from its menu. Keep the Dock icon available when macOS gives the menu item no visible slot.

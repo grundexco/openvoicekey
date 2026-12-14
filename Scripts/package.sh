@@ -23,7 +23,7 @@ retire_test_bundle() {
 trap retire_test_bundle EXIT
 codesign --verify --strict "$unpacked"
 cmp Resources/OpenVoiceKey.icns "$unpacked/Contents/Resources/OpenVoiceKey.icns"
-for asset in Resources/Sounds/{,Glass-}{Start,Stop,Processing,Done,Error,Cancel}.wav; do
+for asset in Resources/Sounds/{,Glass-,Ceramic-}{Start,Stop,Processing,Done,Error,Cancel}.wav; do
   cmp "$asset" "$unpacked/Contents/$asset"
 done
 ln .build/smoke/Models/ggml-base.en.bin "$testdir/.build/smoke/Models/"

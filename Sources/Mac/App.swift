@@ -17,6 +17,7 @@ import SwiftUI
     private let display = BadgeDisplay()
     private var activeScreen: NSScreen?
     private var isSelfTest = false
+    private var animateTestTake = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if CommandLine.arguments.contains("--check-access") {
@@ -323,8 +324,8 @@ import SwiftUI
 
     private func sync() {
         let symbol = app.phase == .listening ? "stop.circle.fill" : "ellipsis.circle"
-        let image = app.idle ? Self.waveIcon : (NSImage(systemSymbolName: symbol, accessibilityDescription: "OpenVoiceKey")?
-            .withSymbolConfiguration(.init(pointSize: 15, weight: .semibold)) ?? Self.waveIcon)
+        let image = app.idle ? app.settings.badge.menuIcon.image : (NSImage(systemSymbolName: symbol, accessibilityDescription: "OpenVoiceKey")?
+            .withSymbolConfiguration(.init(pointSize: 15, weight: .semibold)) ?? MenuIcon.waveform.image)
         image.isTemplate = true
         statusButton?.image = image
         statusButton?.contentTintColor = app.phase == .listening ? .systemRed : nil
@@ -349,17 +350,8 @@ import SwiftUI
         let size = RecordingBadge.size(for: options, message: app.badgeMessage != nil, notchWidth: width)
         let point = options.origin(size: size, visible: screen.visibleFrame, safeTop: safeTop, notchCenter: center)
         let frame = NSRect(origin: point, size: size).integral
-        if isSelfTest { badge.setFrame(frame, display: false); return }
+        if isSelfTest && !animateTestTake { badge.setFrame(frame, display: false); return }
         motion.show(badge, at: frame, animated: options.position == .notch)
-    }
-
-    private static let waveIcon = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
-        NSColor.black.setFill()
-        for (index, h) in [5, 12, 17, 10, 6].enumerated() {
-            let bar = NSRect(x: 1 + 3.5 * CGFloat(index), y: (18 - CGFloat(h)) / 2, width: 2, height: CGFloat(h))
-            NSBezierPath(roundedRect: bar, xRadius: 1, yRadius: 1).fill()
-        }
-        return true
     }
 
     private func present() {
@@ -434,6 +426,14 @@ import SwiftUI
             try await capture("Settings-" + group.rawValue)
         }
         app.preferences = .recording
+        for icon in MenuIcon.allCases {
+            app.update(\.badge.menuIcon, icon)
+            guard let image = statusButton?.image, image === icon.image, image.isTemplate, image.size.width > 0 else {
+                throw Problem("Menu icon failed to update.")
+            }
+        }
+        app.update(\.badge.menuIcon, MenuIcon.waveform)
+        print("PASS · four menu icon choices applied in place")
         try await Task.sleep(for: .milliseconds(100))
         app.preview(true)
         for style in BadgeStyle.allCases {
@@ -454,16 +454,16 @@ import SwiftUI
             var steps = [CGFloat]()
             for _ in 0..<32 {
                 try await Task.sleep(for: .milliseconds(16))
-                if let offset = motion.visibleOffset { steps.append(offset) }
+                if let height = motion.visibleHeight { steps.append(height) }
             }
-            guard badge.isVisible, !badge.isKeyWindow, badge.frame == frame else {
+            guard badge.isVisible, !badge.isKeyWindow, badge.frame == frame, !moves || motion.anchored else {
                 throw Problem("Preview activated the window or moved unexpectedly.")
             }
             motion.hide(badge, animated: true)
             try await Task.sleep(for: .milliseconds(320))
             guard !badge.isVisible else { throw Problem("Preview failed to retract.") }
             let moving = steps.filter { $0 > 0.05 && $0 < frame.height }
-            guard !moves || (moving.count > 3 && zip(moving, moving.dropFirst()).allSatisfy({ $0 >= $1 - 0.5 })) else {
+            guard !moves || (moving.count >= 8 && zip(moving, moving.dropFirst()).allSatisfy({ $0 <= $1 + 0.5 })) else {
                 throw Problem("Unexpected preview positions: " + String(describing: steps))
             }
             print("PASS · nonactivating preview, intermediate samples", moving.count, "top", frame.maxY,
@@ -481,9 +481,7 @@ import SwiftUI
         motion.hide(badge, animated: true)
         try await Task.sleep(for: .milliseconds(310))
         guard !motion.shown, !motion.animating else { throw Problem("Notch failed to retract.") }
-        let initial = BadgeMotion.hiddenTransform(restingFrame.height)
-        guard initial.m42 >= restingFrame.height, initial.m11 == 1, !badge.isMovable,
-              !badge.isMovableByWindowBackground else { throw Problem("Notch must emerge from above and stay locked.") }
+        guard !badge.isMovable, !badge.isMovableByWindowBackground else { throw Problem("Notch must emerge from above and stay locked.") }
         app.moveBadge(frame: restingFrame, visible: restingFrame, display: 123)
         guard app.settings.badge.position == .notch else { throw Problem("Notch preview should never move.") }
         app.update(\.badge.position, BadgePosition.custom)
@@ -646,7 +644,37 @@ import SwiftUI
         print("PASS · local Vision recognition on drawn text, single-use spelling hints")
         app.useRightOption()
         guard app.scope == .local else { throw Problem("Fixture must use only local events.") }
-        try await app.testRecognition(in: folder) {
+        animateTestTake = CommandLine.arguments.contains("--check-panel")
+        if animateTestTake { app.update(\.badge.style, BadgeStyle.minimal) }
+        try await app.testRecognition(in: folder, checkTake: {
+            guard self.animateTestTake else { return }
+            defer { self.animateTestTake = false }
+            let samples = [0.0, 0.15, 0.32, 0.6, 0.95, 0.17, 0.63, 0.29, 0.45, 0.18, 0.8, 0.5, 0.64, 0.11]
+            var heights = [CGFloat]()
+            for index in 0..<56 {
+                if index.isMultiple(of: 4) { self.app.onMeter?("0:07", samples[index / 4]) }
+                if let h = self.motion.visibleHeight { heights.append(h) }
+                try await Task.sleep(for: .milliseconds(9))
+            }
+            let end = self.badge.frame.height
+            let moving = heights.filter { $0 > 0.05 && $0 < end - 0.05 }
+            let jump = zip(heights, heights.dropFirst()).map { $1 - $0 }.max() ?? 0
+            print("Compact reveal samples", moving.count, "largest step", jump, "of", end)
+            guard self.badge.isVisible, !self.badge.isKeyWindow, self.display.phase == .listening,
+                  self.display.options.style == .minimal, self.display.elapsed == "0:07",
+                  self.display.trace == Array(samples.dropFirst()),
+                  !moves || (self.motion.anchored && moving.count >= 12 && jump < end / 3 &&
+                             zip(heights, heights.dropFirst()).allSatisfy({ $0 <= $1 + 0.5 })) else {
+                throw Problem("Compact recording indicator failed during synthetic Right Option.")
+            }
+            if let content = self.badge.contentView, let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) {
+                content.cacheDisplay(in: content.bounds, to: bitmap)
+                try bitmap.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent("CompactTake.png"))
+            }
+            self.motion.hide(self.badge, animated: true)
+            try await Task.sleep(for: .milliseconds(310))
+            print("PASS · Right Option → Compact, live level updates, anchored reveal and no focus change")
+        }) {
             NSApp.sendEvent(try option(61, true))
             NSApp.sendEvent(try option(61, true))
             NSApp.sendEvent(try option(61, false))
@@ -677,6 +705,11 @@ import SwiftUI
                     for state in states {
                         app.renderFixture(state)
                         sync()
+                        if state == "Listening" {
+                            for sample in [0.1, 0.4, 0.7, 0.25, 0.6, 0.94, 0.78, 0.3, 0.5, 0.7, 0.45, 0.25, 0.12] {
+                                display.meter(app.time, sample)
+                            }
+                        }
                         try await capture(prefix + state)
                         guard view.bounds.size == size else { throw Problem("Window size changed in " + state) }
                         if state == "Listening" || state == "ConfirmCancel", let content = badge.contentView {

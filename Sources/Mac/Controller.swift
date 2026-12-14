@@ -123,7 +123,6 @@ enum BadgeMessage: Equatable {
     @Published private(set) var catalog: Catalog
     @Published private(set) var session = Session()
     @Published private(set) var seconds: Double = 0
-    @Published private(set) var level: Double = 0
     @Published private(set) var busyID: String?
     @Published private(set) var progress = 0.0
     @Published var notice = ""
@@ -704,7 +703,6 @@ enum BadgeMessage: Equatable {
             notice = ""
             error = ""
             seconds = 0
-            level = 0
             onChange?()
             if testing {
                 _ = session.transition(id, to: .listening)
@@ -717,7 +715,8 @@ enum BadgeMessage: Equatable {
                         _ = try Secrets.read(settings.provider)
                     }
                     guard session.token == id, !Task.isCancelled else { return }
-                    try mic.start()
+                    try await mic.start()
+                    guard session.token == id else { return }
                     guard session.transition(id, to: .listening) else { mic.stop(); return }
                     start = Date()
                     if settings.provider == .local, let model = local {
@@ -727,12 +726,15 @@ enum BadgeMessage: Equatable {
                     onChange?()
                     watch = Task {
                         while session.token == id && phase == .listening {
-                            do { try await Task.sleep(for: .milliseconds(100)) } catch { break }
+                            do { try await Task.sleep(for: .milliseconds(40)) } catch { break }
                             guard session.token == id, phase == .listening else { break }
-                            (seconds, level) = mic.meter
-                            onMeter?(time, level)
+                            let (duration, amplitude) = mic.meter
+                            // The chip needs fast level samples. The main window only
+                            // needs the timer once a second, even when it is hidden.
+                            if Int(duration) != Int(seconds) { seconds = duration }
+                            onMeter?(time, amplitude)
                             let elapsed = Date().timeIntervalSince(start)
-                            if elapsed > seconds + 4 {
+                            if elapsed > duration + 4 {
                                 fail(Problem("Microphone disconnected. Please try again."), id)
                                 break
                             }
@@ -1023,7 +1025,6 @@ extension Controller {
             if state == "ConfirmCancel" { escapeDeadline = ContinuousClock.now.advanced(by: .seconds(2)) }
             editing = state == "Editing"
             seconds = 8
-            level = 0.77
         case "Review", "Fallback", "Copied", "EditFailed":
             settings.output = .review
             last = demo
@@ -1092,7 +1093,7 @@ extension Controller {
         insertionAllowed = insertion
     }
 
-    func testRecognition(in folder: URL, tap: () throws -> Void) async throws {
+    func testRecognition(in folder: URL, checkTake: () async throws -> Void, tap: () throws -> Void) async throws {
         guard testing else { throw Problem("Use an isolated test session.") }
         let speech = try AVAudioFile(forReading: folder.appendingPathComponent("sample.wav"))
         guard speech.length > 0, speech.length < 320000,
@@ -1120,6 +1121,7 @@ extension Controller {
             }
         }
         try tap()
+        try await checkTake()
         try esc()
         try esc(repeating: true)
         guard phase == .listening, confirmingCancel else { throw Problem("One Esc or a repeat cancelled.") }

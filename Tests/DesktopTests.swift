@@ -164,7 +164,7 @@ import Foundation
                 precondition(zip(samples, samples.dropFirst()).allSatisfy { abs($1 - $0) < 0.04 })
             }
         }
-        precondition(distinct.count == 12)
+        precondition(distinct.count == 18)
         let feedback = Feedback(directory: assets) { cue, sound in
             precondition(sound.duration > 0 && sound.duration < 0.4)
             precondition(abs(sound.volume - 0.42) < 0.01)
@@ -175,11 +175,13 @@ import Foundation
         for cue in Cue.allCases { feedback.play(cue, options) }
         precondition(played == Cue.allCases)
         played.removeAll()
-        var glass = options
-        glass.profile = .glass
-        for cue in Cue.allCases { feedback.play(cue, glass) }
-        precondition(played == Cue.allCases)
-        played.removeAll()
+        for profile in SoundProfile.allCases.dropFirst() {
+            var selected = options
+            selected.profile = profile
+            for cue in Cue.allCases { feedback.play(cue, selected) }
+            precondition(played == Cue.allCases)
+            played.removeAll()
+        }
         feedback.play(.down, SoundOptions(enabled: false))
         feedback.play(.down, SoundOptions(volume: 0))
         feedback.afterStop(options)
@@ -195,7 +197,7 @@ import Foundation
         feedback.play(.cancel, options)
         try await Task.sleep(for: .milliseconds(800))
         precondition(played == [.up, .complete, .up, .processing, .failed, .up, .cancel])
-        print("PASS · twelve decoded sounds, both profiles, mute, release timing, delayed processing and cancellation")
+        print("PASS · eighteen decoded sounds, three profiles, mute, release timing, delayed processing and cancellation")
         let bare = Shortcut.capture(code: 0, flags: [], characters: "a")!
         precondition(bare.modifiers == 0 && bare.label == "A")
         let chord = Shortcut.capture(code: 2, flags: [.option, .control], characters: "d")!
@@ -263,7 +265,18 @@ import Foundation
         channel.initialize(repeating: 0, count: 48000)
         let silent = CaptureBuffer(rate: 48000)
         silent.append(audio)
-        precondition((try? silent.finish()) == nil)
+        precondition(silent.meter().1 == 0 && (try? silent.finish()) == nil)
+        let meter = CaptureBuffer(rate: 48000)
+        channel.initialize(repeating: 0.004, count: 48000)
+        meter.append(audio)
+        let quiet = meter.meter().1
+        channel.initialize(repeating: 0.075, count: 48000)
+        meter.append(audio)
+        channel.initialize(repeating: 0, count: 48000)
+        meter.append(audio)
+        let loud = meter.meter().1
+        precondition(quiet > 0.1 && loud > quiet + 0.45 && loud < 1 && meter.meter().1 == 0)
+        print("PASS · quiet speech, short peaks between frames and a silent noise floor")
         for i in 0..<48000 { channel[i] = sin(Float(i) * 0.03) * 0.2 }
         let voice = CaptureBuffer(rate: 48000)
         voice.append(audio)

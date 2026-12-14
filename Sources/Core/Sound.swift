@@ -17,8 +17,8 @@ enum Cue: String, CaseIterable, Codable {
 }
 
 enum SoundProfile: String, Codable, CaseIterable {
-    case felt = "Felt", glass = "Glass"
-    func file(_ cue: Cue) -> String { (self == .felt ? "" : "Glass-") + cue.filename }
+    case felt = "Felt", glass = "Glass", ceramic = "Ceramic"
+    func file(_ cue: Cue) -> String { (self == .felt ? "" : rawValue + "-") + cue.filename }
 }
 
 struct SoundOptions: Codable, Equatable {

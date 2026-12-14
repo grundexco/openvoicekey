@@ -6,6 +6,7 @@ final class CaptureBuffer: @unchecked Sendable {
     private let lock = NSLock()
     private var samples = [Float]()
     private var power: Float = 0
+    private var pendingPeak: Float = 0
     private let limit: Int
     let rate: Double
 
@@ -27,18 +28,26 @@ final class CaptureBuffer: @unchecked Sendable {
             sum += value * value
         }
         power = sqrt(sum / Float(count))
+        pendingPeak = max(pendingPeak, power)
     }
 
     func meter() -> (Double, Double) {
         lock.lock()
         defer { lock.unlock() }
-        return (Double(samples.count) / rate, min(1, Double(power) * 10))
+        // Preserve short syllables between UI frames. Give quiet speech
+        // enough range to be visible, clamping room noise and overload.
+        let rms = max(pendingPeak, power)
+        pendingPeak = 0
+        let dB = 20 * log10(max(0.000001, Double(rms)))
+        return (Double(samples.count) / rate, min(1, max(0, (dB + 56) / 44)))
     }
 
     func finish() throws -> [Float] {
         lock.lock()
         let input = samples
         samples = []
+        power = 0
+        pendingPeak = 0
         lock.unlock()
         guard input.count >= Int(rate * 0.20), input.contains(where: { abs($0) > 0.002 }) else {
             throw Problem("No speech detected. Check your input device and try again.")
@@ -68,15 +77,13 @@ final class CaptureBuffer: @unchecked Sendable {
     }
 }
 
-@MainActor final class Microphone {
-    private var engine: AVAudioEngine?
-    private var stream: CaptureBuffer?
-    var meter: (Double, Double) { stream?.meter() ?? (0, 0) }
-
-    func start() throws {
-        guard engine == nil, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
-            throw Problem("Allow microphone access in System Settings, then try again.")
-        }
+// Build and start the audio graph off the main thread. Ownership transfers
+// once, from the opening task to the main actor, after the tap is running.
+private final class LiveInput: @unchecked Sendable {
+    let engine: AVAudioEngine
+    let stream: CaptureBuffer
+    init() throws {
+        try Task.checkCancellation()
         let next = AVAudioEngine()
         let input = next.inputNode
         let format = input.outputFormat(forBus: 0)
@@ -86,7 +93,13 @@ final class CaptureBuffer: @unchecked Sendable {
         }
         let buffer = CaptureBuffer(rate: format.sampleRate)
         input.installTap(onBus: 0, bufferSize: 1024, format: nil) { chunk, _ in buffer.append(chunk) }
-        do { try next.start() }
+        do {
+            try Task.checkCancellation()
+            try next.start()
+        } catch is CancellationError {
+            input.removeTap(onBus: 0)
+            throw CancellationError()
+        }
         catch {
             input.removeTap(onBus: 0)
             throw Problem("Couldn’t start recording. Check the microphone and try again.")
@@ -95,12 +108,38 @@ final class CaptureBuffer: @unchecked Sendable {
         engine = next
     }
 
+    func stop() {
+        engine.stop()
+        engine.inputNode.removeTap(onBus: 0)
+    }
+}
+
+@MainActor final class Microphone {
+    private var opening: Task<LiveInput, Error>?
+    private var active: LiveInput?
+    var meter: (Double, Double) { active?.stream.meter() ?? (0, 0) }
+
+    func start() async throws {
+        guard active == nil, opening == nil, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+            throw Problem("Allow microphone access in System Settings, then try again.")
+        }
+        let request = Task.detached(priority: .userInitiated) { try LiveInput() }
+        opening = request
+        defer { if opening == request { opening = nil } }
+        let input = try await request.value
+        guard !Task.isCancelled, !request.isCancelled, opening == request else {
+            input.stop()
+            throw CancellationError()
+        }
+        active = input
+    }
+
     @discardableResult func stop() -> CaptureBuffer? {
-        guard let active = engine else { return nil }
-        active.stop()
-        active.inputNode.removeTap(onBus: 0)
-        engine = nil
-        defer { stream = nil }
-        return stream
+        opening?.cancel()
+        opening = nil
+        guard let input = active else { return nil }
+        active = nil
+        input.stop()
+        return input.stream
     }
 }
