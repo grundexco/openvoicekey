@@ -7,11 +7,11 @@
     <key>CFBundleExecutable</key><string>OpenVoiceKey</string>
     <key>CFBundleIdentifier</key><string>io.github.grundexco.openvoicekey</string>
     <key>CFBundleIconFile</key><string>OpenVoiceKey.icns</string>
-    <key>CFBundleVersion</key><string>2</string>
+    <key>CFBundleVersion</key><string>3</string>
     <key>CFBundleShortVersionString</key><string>VERSION</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
-    <key>LSUIElement</key><true/>
+    <key>LSUIElement</key><false/>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key><string>OpenVoiceKey records only when you start dictation. Audio stays on this Mac unless you select a cloud provider.</string>
     <key>NSHumanReadableCopyright</key><string>2026 grundexco and contributors. MIT license.</string>

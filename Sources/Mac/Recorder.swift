@@ -44,7 +44,7 @@ struct Recorder: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Label("Record a shortcut", systemImage: "keyboard").font(.title2.bold())
-            Text("Press one key or a combination. Press another to change it. Click Save when ready.")
+            Text("Press one key or a combination. Press another to change it. Click Save and enable when ready.")
                 .fixedSize(horizontal: false, vertical: true)
             Text(candidate?.label ?? "Press your shortcut")
                 .font(.system(size: 22, weight: .semibold, design: .rounded))
@@ -55,7 +55,7 @@ struct Recorder: View {
             if invalid {
                 Text("Try a regular key or a combination without the Fn modifier.").foregroundStyle(.orange)
             } else if candidate?.modifierOnly == true {
-                Text("Quick taps use modifier events and require Accessibility or Input Monitoring. macOS still handles this key, including Caps Lock and Globe actions.")
+                Text("Works here immediately. Other apps need Input Monitoring or Accessibility. The usual Caps Lock and Globe actions may still occur.")
                     .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             } else if candidate?.modifiers == 0 {
                 Text("When enabled, this key will toggle dictation instead of typing normally in other apps.")
@@ -67,7 +67,7 @@ struct Recorder: View {
             HStack {
                 Spacer()
                 Button("Cancel") { app.finishKey(nil); dismiss() }
-                Button("Save shortcut") { app.finishKey(candidate); dismiss() }
+                Button("Save and enable") { app.finishKey(candidate, enable: true); dismiss() }
                     .buttonStyle(.borderedProminent).disabled(candidate == nil)
             }
         }.padding(24).frame(width: 420)

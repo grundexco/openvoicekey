@@ -29,7 +29,7 @@ struct ModifierTap {
         if active == flag && prior == nil {
             down = (code, count, time)
         } else if active.isEmpty, let prior, prior.code == code, prior.count == count,
-                  (0...0.6).contains(time - prior.time) {
+                  (0...1.5).contains(time - prior.time) {
             return chord
         }
         return nil
@@ -37,12 +37,21 @@ struct ModifierTap {
 }
 
 
+enum ShortcutScope: String {
+    case off = "Off", local = "This window only", global = "All apps"
+}
+
 final class Shortcut {
     static let labels = ["⌃ ⌥ Space", "⌃ ⇧ Space", "⌘ ⇧ Return", "⌃ ⌥ D"]
     private static let choices = [(kVK_Space, controlKey | optionKey), (kVK_Space, controlKey | shiftKey),
                            (kVK_Return, cmdKey | shiftKey), (kVK_ANSI_D, controlKey | optionKey)]
     private var localFlags: Any?
-    private var globalFlags: Any?
+    private var eventTap: CFMachPort?
+    private var eventSource: CFRunLoopSource?
+    private(set) var scope = ShortcutScope.off
+    private var listeningFor: KeyChord?
+    static let rightOption = KeyChord(code: UInt32(kVK_RightOption), modifiers: 0, label: "Right Option")
+    static var allowed: Bool { CGPreflightListenEventAccess() || AXIsProcessTrusted() }
     private var tap = ModifierTap()
     private var ref: EventHotKeyRef?
     private var handler: EventHandlerRef?
@@ -84,28 +93,75 @@ final class Shortcut {
         return chord.valid ? chord : nil
     }
 
-    func register(_ choice: KeyChord?) throws {
+    // In-app modifier taps do not need Accessibility or Input Monitoring. Use
+    // one delivery path at a time, even when the foreground application changes.
+    private func receiveModifier(_ event: NSEvent) {
+        guard let choice = listeningFor, let key = tap.receive(event), key.code == choice.code else { return }
+        // Leave the system event callback before doing anything that can block,
+        // such as asking a foreground app for its insertion point.
+        if scope == .global {
+            let registered = generation
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == registered else { return }
+                self.action?()
+            }
+        } else {
+            action?()
+        }
+    }
+
+    private func watchModifiers(inAppOnly: Bool) throws {
+        if !inAppOnly && Self.allowed {
+            let mask = CGEventMask(1) << CGEventType.flagsChanged.rawValue
+            let port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
+                                         options: .listenOnly, eventsOfInterest: mask,
+                                         callback: { _, kind, event, context in
+                guard let context else { return Unmanaged.passUnretained(event) }
+                let owner = Unmanaged<Shortcut>.fromOpaque(context).takeUnretainedValue()
+                if kind == .tapDisabledByTimeout || kind == .tapDisabledByUserInput {
+                    owner.tap = ModifierTap()
+                    if let port = owner.eventTap { CGEvent.tapEnable(tap: port, enable: true) }
+                } else if kind == .flagsChanged, let flags = NSEvent(cgEvent: event) {
+                    owner.receiveModifier(flags)
+                }
+                return Unmanaged.passUnretained(event)
+            }, userInfo: Unmanaged.passUnretained(self).toOpaque())
+            if let port, let source = CFMachPortCreateRunLoopSource(nil, port, 0) {
+                eventTap = port
+                eventSource = source
+                CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+                CGEvent.tapEnable(tap: port, enable: true)
+                if CGEvent.tapIsEnabled(tap: port) {
+                    scope = .global
+                    return
+                }
+                removeTap()
+            }
+        }
+        localFlags = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            self?.receiveModifier(event)
+            return event
+        }
+        guard localFlags != nil else { throw Problem("Couldn’t listen for modifier taps. Try another shortcut.") }
+        scope = .local
+    }
+
+    private func removeTap() {
+        if let source = eventSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
+        if let port = eventTap { CFMachPortInvalidate(port) }
+        eventSource = nil
+        eventTap = nil
+    }
+
+    func register(_ choice: KeyChord?, inAppOnly: Bool = false) throws {
         disable()
         guard let choice, choice.valid else { throw Problem("Choose another shortcut.") }
         if choice.modifierOnly {
-            guard AXIsProcessTrusted() || CGPreflightListenEventAccess() else {
-                throw Problem("Modifier-only shortcuts require Accessibility or Input Monitoring access. Choose another shortcut or allow access in System Settings.")
-            }
-            let handle: (NSEvent) -> Void = { [weak self] event in
-                guard let self, let key = self.tap.receive(event), key.code == choice.code else { return }
-                self.action?()
-            }
-            globalFlags = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged, handler: handle)
-            localFlags = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
-                handle(event)
-                return event
-            }
-            guard globalFlags != nil && localFlags != nil else {
-                disable()
-                throw Problem("Couldn’t listen for this modifier. Try a different shortcut.")
-            }
+            listeningFor = choice
+            try watchModifiers(inAppOnly: inAppOnly)
             return
         }
+        guard !inAppOnly else { throw Problem("Test sessions do not register global keys.") }
         if handler == nil {
             var events = [UInt32(kEventHotKeyPressed), UInt32(kEventHotKeyReleased)].map {
                 EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: $0)
@@ -128,6 +184,7 @@ final class Shortcut {
         guard RegisterEventHotKey(choice.code, choice.modifiers, id, GetApplicationEventTarget(), 0, &ref) == noErr else {
             throw Problem("Shortcut unavailable. Choose another combination in Settings.")
         }
+        scope = .global
     }
 
     func receive(pressed: Bool) {
@@ -138,9 +195,10 @@ final class Shortcut {
 
     func disable() {
         if let localFlags { NSEvent.removeMonitor(localFlags) }
-        if let globalFlags { NSEvent.removeMonitor(globalFlags) }
+        removeTap()
         localFlags = nil
-        globalFlags = nil
+        listeningFor = nil
+        scope = .off
         tap = ModifierTap()
         if let ref { UnregisterEventHotKey(ref) }
         ref = nil

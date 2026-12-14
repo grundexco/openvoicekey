@@ -91,6 +91,7 @@ struct Settings: Codable {
     var autoInsert = false
     var destination: Destination?
     var indicator: IndicatorOptions?
+    var sounds: SoundOptions?
     var customShortcut: KeyChord?
     var useCustomShortcut: Bool?
     var modelPrompts: [String: PromptOptions]?

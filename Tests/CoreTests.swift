@@ -62,6 +62,14 @@ import Foundation
         precondition(firstText == "Done" && secondText == "Done")
         precondition((try? Cloud.result(response, status: 401, provider: .google)) == nil)
         precondition((try? Cloud.result(response, status: 429, provider: .openAI)) == nil)
+        let sounds = Cue.allCases.map { $0.samples }
+        precondition(Set(sounds.map(PCM.wave)).count == Cue.allCases.count)
+        for audio in sounds {
+            precondition(audio.count < PCM.rate / 3 && audio.first == 0 && audio.last == 0)
+            precondition(audio.allSatisfy { $0.isFinite && abs($0) < 1 })
+            precondition(audio.contains(where: { abs($0) > 0.08 }))
+        }
+        print("PASS · six unique bounded audio cues")
         try preferences()
         print("PASS · retention, cleanup, dictionary, 100 session cycles, catalog, hashes, WAV & cloud fixtures")
     }

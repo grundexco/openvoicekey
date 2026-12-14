@@ -16,10 +16,23 @@ enum Page: String, CaseIterable {
     }
 }
 
+enum PreferencesPage: String, CaseIterable {
+    case shortcut = "Shortcut", recording = "Indicator", sound = "Sounds", privacy = "Privacy"
+}
+
 @MainActor final class Controller: ObservableObject {
     let store: Store
     let engine = LocalEngine()
     let shortcut = Shortcut()
+    private let feedback = Feedback()
+    private var stopped: Date?
+    @Published private(set) var scope: ShortcutScope = .off
+    @Published private(set) var tryingShortcut = false
+    @Published private(set) var tapCount = 0
+    @Published var menuIconAvailable = true
+    @Published var preferences = PreferencesPage.shortcut
+    var resetStatusItem: (() -> Void)?
+    var holdingModifier: Bool { Shortcut.chord(for: settings)?.modifierOnly == true }
     private let mic = Microphone()
     private var target: InsertionTarget?
     private var work: Task<Void, Never>?
@@ -74,11 +87,44 @@ enum Page: String, CaseIterable {
         settings = saved
         let entries = try store.load([Entry].self, "history.json") ?? []
         history = try store.keep(entries, days: saved.retention)
-        shortcut.action = { [weak self] in self?.toggle(fromShortcut: true) }
+        shortcut.action = { [weak self] in
+            guard let self else { return }
+            if self.tryingShortcut {
+                self.tapCount += 1
+                self.play(self.tapCount.isMultiple(of: 2) ? .up : .down)
+            } else { self.toggle(fromShortcut: true) }
+        }
         if !testing {
             if saved.shortcutEnabled { applyShortcut() }
             checkIfDue()
         }
+    }
+
+    func play(_ cue: Cue) {
+        guard !testing else { return }
+        feedback.play(cue, settings.sound)
+    }
+
+    func setTryMode(_ enabled: Bool) {
+        guard idle else { return }
+        tryingShortcut = enabled && scope != .off
+        tapCount = 0
+        onChange?()
+    }
+
+    func allowModifier() {
+        guard !testing else { return }
+        if !CGPreflightListenEventAccess() { _ = CGRequestListenEventAccess() }
+        refreshShortcut()
+        if scope != .global, let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func refreshShortcut() {
+        guard !testing, !capturingKey, settings.shortcutEnabled, holdingModifier else { return }
+        applyShortcut()
+        onChange?()
     }
 
     func installed(_ model: SpeechModel) -> Bool {
@@ -100,9 +146,10 @@ enum Page: String, CaseIterable {
 
     private func save(_ next: Settings) {
         let changed = settings.shortcutEnabled != next.shortcutEnabled || Shortcut.chord(for: settings) != Shortcut.chord(for: next)
-        let register = changed && !testing && !capturingKey
+        let register = changed && !capturingKey
+        if changed { setTryMode(false) }
         if register && next.shortcutEnabled {
-            do { try shortcut.register(Shortcut.chord(for: next)) }
+            do { try shortcut.register(Shortcut.chord(for: next), inAppOnly: testing) }
             catch {
                 self.error = error.localizedDescription
                 applyShortcut()
@@ -116,6 +163,11 @@ enum Page: String, CaseIterable {
             settings = next
             if changedRetention { prune() }
             if register && !next.shortcutEnabled { shortcut.disable() }
+            if register {
+                scope = shortcut.scope
+                error = ""
+            }
+            if !settings.sound.enabled { feedback.silence() }
             if checkNow && !testing { refresh() }
         } catch {
             if register { applyShortcut() }
@@ -126,23 +178,35 @@ enum Page: String, CaseIterable {
 
     func recordKey() {
         guard idle else { return }
+        setTryMode(false)
         capturingKey = true
         shortcut.disable()
+        scope = .off
     }
 
-    func finishKey(_ candidate: KeyChord?) {
+    func finishKey(_ candidate: KeyChord?, enable: Bool = false) {
         guard capturingKey else { return }
         capturingKey = false
         if let candidate, candidate.valid {
             var next = settings
+            if enable { next.shortcutEnabled = true }
             next.customShortcut = candidate
             next.useCustomShortcut = true
-            if Shortcut.chord(for: next) != Shortcut.chord(for: settings) {
+            if next.shortcutEnabled != settings.shortcutEnabled || Shortcut.chord(for: next) != Shortcut.chord(for: settings) {
                 save(next)
                 return
             }
         }
-        if !testing { applyShortcut() }
+        applyShortcut()
+    }
+
+    func useRightOption() {
+        guard idle else { return }
+        var next = settings
+        next.customShortcut = Shortcut.rightOption
+        next.useCustomShortcut = true
+        next.shortcutEnabled = true
+        save(next)
     }
 
     func selectShortcut(_ index: Int) {
@@ -171,8 +235,9 @@ enum Page: String, CaseIterable {
 
     private func applyShortcut() {
         shortcut.disable()
+        defer { scope = shortcut.scope }
         guard settings.shortcutEnabled else { return }
-        do { try shortcut.register(Shortcut.chord(for: settings)) }
+        do { try shortcut.register(Shortcut.chord(for: settings), inAppOnly: testing) }
         catch {
             settings.shortcutEnabled = false
             try? store.save(settings, "settings.json")
@@ -302,10 +367,12 @@ enum Page: String, CaseIterable {
         case .listening: stop()
         case .decoding: break
         case .idle:
-            guard !testing, !capturingKey else { return }
+            guard !testing, !capturingKey, !tryingShortcut else { return }
             preview(false)
-            guard ready else { page = .models; showWindow?(); return }
+            guard ready else { play(.failed); page = .models; showWindow?(); return }
             guard let id = session.begin() else { return }
+            stopped = nil
+            play(.down)
             startedWithShortcut = fromShortcut
             target = fromShortcut && settings.output.inserts ? InsertionTarget.current() : nil
             notice = ""
@@ -354,6 +421,8 @@ enum Page: String, CaseIterable {
         watch?.cancel()
         let id = session.token
         guard let buffer = mic.stop(), session.transition(id, to: .decoding) else { cancel(); return }
+        stopped = Date()
+        if !testing { feedback.afterStop(settings.sound) }
         onChange?()
         work = Task {
             do {
@@ -408,6 +477,11 @@ enum Page: String, CaseIterable {
             catch { self.error = "Transcript ready, but history couldn’t be saved." }
         }
         let delivered = !reviewRequired && deliver(entry)
+        if !testing {
+            let missedTarget = startedWithShortcut && settings.output.inserts && !delivered
+            let cue: Cue = reviewRequired || !error.isEmpty || missedTarget ? .failed : .complete
+            feedback.finish(cue, settings.sound, elapsed: Date().timeIntervalSince(stopped ?? .distantPast))
+        }
         target = nil
         _ = session.transition(id, to: .idle)
         if !delivered && !testing { page = .dictate; showWindow?() }
@@ -439,18 +513,22 @@ enum Page: String, CaseIterable {
 
     private func fail(_ error: Error, _ id: UUID) {
         guard session.token == id else { return }
-        cancel()
+        cancel(silent: true)
+        play(.failed)
         self.error = error.localizedDescription
         if !testing { showWindow?() }
     }
 
-    func cancel() {
+    func cancel(silent: Bool = false) {
+        let announce = !silent && !idle
+        feedback.silence()
         session.cancel()
         editing = false
         work?.cancel()
         watch?.cancel()
         mic.stop()
         target = nil
+        if announce { play(.cancel) }
         notice = "Dictation cancelled."
         onChange?()
     }

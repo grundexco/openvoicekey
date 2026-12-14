@@ -24,6 +24,7 @@ import SwiftUI
             app = try Controller(store: Store(root), bundled: bundled, testing: testing)
             buildWindow()
             buildMenu()
+            app.resetStatusItem = { [weak self] in self?.installItem() }
             app.onChange = { [weak self] in self?.sync() }
             app.showWindow = { [weak self] in self?.present() }
             sync()
@@ -44,6 +45,8 @@ import SwiftUI
             }
             NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
                                                   name: NSApplication.didChangeScreenParametersNotification, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(becameActive),
+                                                    name: NSApplication.didBecomeActiveNotification, object: nil)
             let center = NSWorkspace.shared.notificationCenter
             center.addObserver(self, selector: #selector(loseFocus), name: NSWorkspace.didActivateApplicationNotification, object: nil)
             center.addObserver(self, selector: #selector(sleeping), name: NSWorkspace.willSleepNotification, object: nil)
@@ -67,12 +70,22 @@ import SwiftUI
         app.checkIfDue()
     }
 
-    func windowWillClose(_ notification: Notification) { app.preview(false) }
+    func windowWillClose(_ notification: Notification) {
+        app.preview(false)
+        app.setTryMode(false)
+    }
+
+    @objc private func becameActive() {
+        if app.scope == .local && Shortcut.allowed { app.refreshShortcut() }
+        checkStatusItem()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     @objc private func screensChanged() { activeScreen = nil; sync() }
     @objc private func loseFocus() { app.loseTarget() }
     @objc private func sleeping() { if !app.idle { app.cancel() } }
-    @objc private func waking() { maintenance() }
+    @objc private func waking() { app.refreshShortcut(); maintenance(); checkStatusItem() }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if window != nil { present() }
@@ -82,17 +95,17 @@ import SwiftUI
     func applicationWillTerminate(_ notification: Notification) {
         timer?.invalidate()
         app?.cancelDownload()
-        app?.cancel()
+        app?.cancel(silent: true)
         app?.shortcut.disable()
     }
 
     private func buildWindow() {
-        let size = NSSize(width: 856, height: 610)
+        let size = NSSize(width: 764, height: 580)
         window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "OpenVoiceKey"
         window.isReleasedWhenClosed = false
-        window.contentMinSize = NSSize(width: 800, height: 560)
+        window.contentMinSize = NSSize(width: 684, height: 516)
         window.contentView = NSHostingView(rootView: MainView(app: app))
         window.setContentSize(size)
         window.center()
@@ -107,15 +120,33 @@ import SwiftUI
         badge.contentView = NSHostingView(rootView: RecordingBadge(app: app))
     }
 
-    private func buildMenu() {
-        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private func installItem() {
+        if let status { NSStatusBar.system.removeStatusItem(status) }
+        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         let menu = NSMenu()
         menu.delegate = self
         status.menu = menu
-        // An accessory app needs an Edit menu to route standard shortcuts to text fields.
+        status.isVisible = true
+        status.button?.imagePosition = .imageOnly
+        status.button?.setAccessibilityLabel("OpenVoiceKey dictation")
+        sync()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.checkStatusItem() }
+    }
+
+    private func checkStatusItem() {
+        guard let item = status, let button = item.button else { return }
+        app.menuIconAvailable = item.isVisible && !button.isHidden && button.image != nil && button.frame.width > 0
+    }
+
+    private func buildMenu() {
+        installItem()
         let bar = NSMenu()
         let main = bar.addItem(withTitle: "OpenVoiceKey", action: nil, keyEquivalent: "")
-        let actions = NSMenu()
+        let actions = NSMenu(title: "OpenVoiceKey")
+        actions.addItem(withTitle: "Show Dictation", action: #selector(home), keyEquivalent: "1").target = self
+        actions.addItem(withTitle: "Settings…", action: #selector(settings), keyEquivalent: ",").target = self
+        actions.addItem(withTitle: "Restore Menu Bar Icon", action: #selector(restoreIcon), keyEquivalent: "").target = self
+        actions.addItem(.separator())
         actions.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         actions.addItem(withTitle: "Quit OpenVoiceKey", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         main.submenu = actions
@@ -129,13 +160,23 @@ import SwiftUI
         NSApp.mainMenu = bar
     }
 
+    @objc private func restoreIcon() { installItem() }
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        menuNeedsUpdate(menu)
+        return menu
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         func item(_ title: String, _ selector: Selector) {
             menu.addItem(withTitle: title, action: selector, keyEquivalent: "").target = self
         }
         menu.addItem(withTitle: "\(app.statusText) · \(app.modelTitle)", action: nil, keyEquivalent: "")
-        if app.idle || app.phase == .listening {
+        if app.tryingShortcut {
+            item("End shortcut test", #selector(endTest))
+        } else if app.idle || app.phase == .listening {
             let name = app.idle ? (app.ready ? "Start dictation" : "Choose a model…") : "Stop and transcribe"
             item(name + (app.settings.shortcutEnabled ? "    " + app.chord : ""), #selector(toggle))
         }
@@ -148,13 +189,14 @@ import SwiftUI
             item("Clear second clipboard", #selector(clearSecondary))
         }
         menu.addItem(.separator())
-        item("Open OpenVoiceKey", #selector(home))
+        item("Show dictation", #selector(home))
         item("Models…", #selector(models))
         item("Settings…", #selector(settings))
         menu.addItem(.separator())
         item("Quit OpenVoiceKey", #selector(quit))
     }
 
+    @objc private func endTest() { app.setTryMode(false) }
     @objc private func home() { app.page = .dictate; present() }
     @objc private func settings() { app.page = .settings; present() }
     @objc private func models() { app.page = .models; present() }
@@ -167,8 +209,11 @@ import SwiftUI
     @objc private func quit() { NSApp.terminate(nil) }
 
     private func sync() {
-        let symbol = app.phase == .listening ? "record.circle.fill" : (app.idle ? "waveform" : "ellipsis.circle")
-        status.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "OpenVoiceKey")
+        let symbol = app.phase == .listening ? "record.circle.fill" : (app.idle ? "mic.fill" : "ellipsis.circle")
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "OpenVoiceKey")?
+            .withSymbolConfiguration(.init(pointSize: 15, weight: .semibold)) ?? Self.fallbackIcon
+        image.isTemplate = true
+        status.button?.image = image
         status.button?.contentTintColor = app.phase == .listening ? .systemRed : nil
         status.button?.toolTip = "OpenVoiceKey · " + app.statusText
         if app.idle && !app.previewing {
@@ -202,7 +247,17 @@ import SwiftUI
         }
     }
 
+    private static let fallbackIcon = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+        NSColor.black.setFill()
+        for (index, h) in [6, 12, 16, 9, 6].enumerated() {
+            let bar = NSRect(x: 1 + 3 * index, y: (18 - h) / 2, width: 2, height: h)
+            NSBezierPath(roundedRect: bar, xRadius: 1, yRadius: 1).fill()
+        }
+        return true
+    }
+
     private func present() {
+        if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -217,15 +272,30 @@ import SwiftUI
         guard let view = window.contentView, let menu = status.menu, app.ready else { throw Problem("Window or menu is missing.") }
         menuNeedsUpdate(menu)
         guard menu.items.contains(where: { $0.title == "Start dictation" }) else { throw Problem("Missing menu action.") }
-        for page in Page.allCases {
-            app.page = page
+        guard NSApp.activationPolicy() == .regular, NSApp.applicationIconImage != nil,
+              status.isVisible, status.button?.image != nil, status.button?.isHidden == false else {
+            throw Problem("Dock or status item configuration is missing.")
+        }
+        app.update(\.customShortcut, Shortcut.rightOption)
+        app.update(\.useCustomShortcut, true)
+        func capture(_ name: String) async throws {
             try await Task.sleep(for: .milliseconds(90))
             view.layoutSubtreeIfNeeded()
             guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw Problem("Missing view.") }
             view.cacheDisplay(in: view.bounds, to: bitmap)
             guard let png = bitmap.representation(using: .png, properties: [:]) else { throw Problem("Empty preview.") }
-            try png.write(to: folder.appendingPathComponent(page.rawValue + ".png"), options: .atomic)
+            try png.write(to: folder.appendingPathComponent(name + ".png"), options: .atomic)
         }
+        for page in Page.allCases {
+            app.page = page
+            try await capture(page.rawValue)
+        }
+        app.page = .settings
+        for group in PreferencesPage.allCases {
+            app.preferences = group
+            try await capture("Settings-" + group.rawValue)
+        }
+        app.page = .dictate
         app.preview(true)
         for style in BadgeStyle.allCases {
             app.update(\.badge.style, style)
@@ -250,7 +320,37 @@ import SwiftUI
                                           isARepeat: false, keyCode: 40) else { throw Problem("Missing test event.") }
         receiver.keyDown(with: event)
         guard app.chord == "⌃ ⇧ K", !app.settings.shortcutEnabled else { throw Problem("Shortcut capture failed.") }
+        app.recordKey()
+        receiver.captured = { [weak self] in self?.app.finishKey($0, enable: true) }
+        func option(_ code: UInt16, _ pressed: Bool) throws -> NSEvent {
+            guard let event = NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: pressed ? [.option] : [],
+                  timestamp: pressed ? 2.0 : 2.1, windowNumber: window.windowNumber, context: nil, characters: "",
+                  charactersIgnoringModifiers: "", isARepeat: false, keyCode: code) else { throw Problem("Missing modifier event.") }
+            return event
+        }
+        receiver.flagsChanged(with: try option(61, true))
+        receiver.flagsChanged(with: try option(61, false))
+        guard app.scope == .local, app.settings.shortcutEnabled, app.chord == "Right Option" else {
+            throw Problem("Recording did not enable Right Option.")
+        }
+        app.preferences = .shortcut
+        app.page = .settings
+        try await capture("ShortcutLocal")
+        app.setTryMode(true)
+        for code: UInt16 in [58, 61, 61] {
+            NSApp.sendEvent(try option(code, true))
+            NSApp.sendEvent(try option(code, false))
+        }
+        guard app.tapCount == 2, app.idle else { throw Problem("Right Option did not reach the app.") }
+        try await capture("ShortcutTest")
+        app.page = .dictate
+        try await capture("KeyTest")
+        app.setTryMode(false)
+        app.update(\.shortcutEnabled, false)
+        guard app.scope == .off else { throw Problem("Shortcut failed to turn off.") }
+        print("PASS · regular Dock app, menu bar icon, Right Option capture and local event dispatch")
         try await app.testRecognition(in: folder)
+        try await capture("Result")
         menuNeedsUpdate(menu)
         guard menu.items.contains(where: { $0.title == "Copy latest transcript" }),
               menu.items.contains(where: { $0.title == "Insert second clipboard at cursor" }) else { throw Problem("Missing copy action.") }
@@ -265,7 +365,10 @@ import SwiftUI
     @MainActor static func main() {
         let application = NSApplication.shared
         let delegate = Application()
-        application.setActivationPolicy(.accessory)
+        application.setActivationPolicy(.regular)
+        if let icon = Bundle.main.url(forResource: "OpenVoiceKey", withExtension: "icns").flatMap({ NSImage(contentsOf: $0) }) {
+            application.applicationIconImage = icon
+        }
         application.delegate = delegate
         withExtendedLifetime(delegate) { application.run() }
     }
