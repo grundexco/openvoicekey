@@ -50,35 +50,57 @@ final class Grip: NSView {
     private var offset = CGPoint.zero
     private var pressedAt = CGPoint.zero
     private var moved = false
-    var drop: (NSWindow) -> Void = { _ in }
+    var begin: () -> Bool = { false }
+    var finish: (NSWindow?) -> Void = { _ in }
+    private var tracking = false
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
     override func mouseDown(with event: NSEvent) {
-        guard let window else { return }
+        guard !tracking, let window, begin() else { return }
+        tracking = true
         let mouse = window.convertPoint(toScreen: event.locationInWindow)
         moved = false
         pressedAt = mouse
         offset = CGPoint(x: mouse.x - window.frame.minX, y: mouse.y - window.frame.minY)
     }
     override func mouseDragged(with event: NSEvent) {
-        guard let window else { return }
+        guard tracking, let window else { return }
         let mouse = window.convertPoint(toScreen: event.locationInWindow)
         guard moved || hypot(mouse.x - pressedAt.x, mouse.y - pressedAt.y) >= 4 else { return }
         moved = true
         window.setFrameOrigin(CGPoint(x: mouse.x - offset.x, y: mouse.y - offset.y))
     }
-    override func mouseUp(with event: NSEvent) {
-        if moved, let window { drop(window) }
+    override func mouseUp(with event: NSEvent) { endTracking() }
+
+    private func endTracking() {
+        guard tracking else { return }
+        tracking = false
+        finish(moved ? window : nil)
         moved = false
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil { endTracking() }
+        super.viewWillMove(toWindow: newWindow)
     }
 }
 
 private struct DragArea: NSViewRepresentable {
-    let drop: (NSWindow) -> Void
+    let app: Controller
     func makeNSView(context: Context) -> Grip { Grip() }
     func updateNSView(_ view: Grip, context: Context) {
-        view.drop = drop
+        view.begin = app.beginBadgeMove
+        view.finish = app.finishBadgeMove
         view.toolTip = "Drag to reposition"
+    }
+}
+
+// All interactive controls sit at the trailing end. Measure their actual
+// bounds so a longer label or another button never gets covered by the grip.
+private struct BadgeActions: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        if let bounds = nextValue() { value = bounds }
     }
 }
 
@@ -100,17 +122,23 @@ extension NSScreen {
     }
 }
 
-// Transient development previews only. Never persisted or used for a take.
+// Low profile is the live design. Development comparison overrides last
+// only until the preview closes and never change an actual recording.
 enum SideBalance: String, CaseIterable {
-    case original = "Original", paired = "Timer + Stop", cluster = "Mini wave", line = "Fine line"
+    case low = "Low profile", fine = "Fine bars", narrow = "Narrow", petite = "Petite"
+
     var letter: String {
         switch self {
-        case .original: return "A"
-        case .paired: return "B"
-        case .cluster: return "C"
-        case .line: return "D"
+        case .low: return "B1"
+        case .fine: return "B2"
+        case .narrow: return "B3"
+        case .petite: return "B4"
         }
     }
+
+    var count: Int { self == .low || self == .fine ? 11 : 9 }
+    var barWidth: CGFloat { self == .low || self == .narrow ? 3 : 2.5 }
+    var maxHeight: CGFloat { self == .low || self == .petite ? 15 : 17 }
 }
 
 // Keep the final frame visible until the panel has completely retracted.
@@ -230,11 +258,6 @@ struct RecordingBadge: View {
     @ObservedObject var display: BadgeDisplay
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var isNotch: Bool { display.options.position == .notch }
-    private var movable: Bool {
-        !miniature && !display.practice && display.options.canDrag(preview: display.preview,
-            recording: display.phase == .starting || display.phase == .listening)
-    }
-
     var body: some View {
         let rect = display.layout.controls
         HStack(spacing: 7) {
@@ -278,13 +301,15 @@ struct RecordingBadge: View {
                 }
                 Text(message.title).font(.system(size: 12, weight: .medium)).lineLimit(1).minimumScaleFactor(0.8)
                 Spacer(minLength: 0)
-                if message == .copy || message == .access {
-                    Button("Copy") { app.badgeCopy() }.foregroundStyle(OVKTheme.ivory)
-                }
-                if message != .copied && message != .copy {
-                    Button(message == .access ? "Setup" : "View") { app.badgeReview() }.foregroundStyle(OVKTheme.ivory)
-                }
-                close("Dismiss") { app.dismissMessage() }
+                HStack(spacing: 7) {
+                    if message == .copy || message == .access {
+                        Button("Copy") { app.badgeCopy() }.foregroundStyle(OVKTheme.ivory)
+                    }
+                    if message != .copied && message != .copy {
+                        Button(message == .access ? "Setup" : "View") { app.badgeReview() }.foregroundStyle(OVKTheme.ivory)
+                    }
+                    close("Dismiss") { app.dismissMessage() }
+                }.anchorPreference(key: BadgeActions.self, value: .bounds) { $0 }
             } else {
                 rowControls
             }
@@ -294,6 +319,16 @@ struct RecordingBadge: View {
             .padding(.top, display.layout.overlap)
             .background(IndicatorSurface(layout: display.layout, docked: isNotch,
                                           miniature: miniature, glass: display.options.glass))
+            .overlayPreferenceValue(BadgeActions.self) { actions in
+                if !miniature && display.options.canDrag {
+                    GeometryReader { proxy in
+                        let width = actions.map { max(0, proxy[$0].minX - 2) } ?? proxy.size.width
+                        DragArea(app: app)
+                            .frame(width: width, height: proxy.size.height)
+                            .accessibilityHidden(true)
+                    }
+                }
+            }
             .colorScheme(.dark)
     }
 
@@ -309,13 +344,7 @@ struct RecordingBadge: View {
                 } else if let message = display.message {
                     Text(message.title)
                 } else if recording || display.phase == .starting {
-                    if display.balance == .paired {
-                        liveLevels
-                    } else if display.balance == .cluster {
-                        HStack(spacing: 6) { liveLevels; sideTime }
-                    } else {
-                        sideTime
-                    }
+                    liveLevels
                 } else {
                     Text(display.status)
                 }
@@ -336,10 +365,8 @@ struct RecordingBadge: View {
                     if display.confirmingCancel {
                         Text("to cancel").font(.system(size: 10, weight: .medium))
                             .accessibilityHidden(true)
-                    } else if display.balance == .paired {
+                    } else {
                         sideTime.padding(.trailing, 4)
-                    } else if display.balance != .cluster {
-                        liveLevels
                     }
                     if recording { stopControl }
                 } else {
@@ -371,6 +398,7 @@ struct RecordingBadge: View {
             Button {
                 if display.preview { app.preview(false) } else { app.toggle() }
             } label: { stopSymbol }
+            .anchorPreference(key: BadgeActions.self, value: .bounds) { $0 }
             .help(display.preview ? "End preview" : "Stop and transcribe")
             .accessibilityLabel(display.preview ? "End preview" : "Stop and transcribe")
         }
@@ -402,14 +430,6 @@ struct RecordingBadge: View {
                     .accessibilityHidden(true)
             }
         }
-        .overlay {
-            if movable {
-                DragArea { window in
-                    guard let screen = window.screen ?? NSScreen.main else { return }
-                    app.moveBadge(frame: window.frame, visible: screen.visibleFrame, display: screen.identifierNumber)
-                }.padding(.trailing, 32)
-            }
-        }
         .overlay(alignment: .trailing) {
             if recording { stopControl }
         }
@@ -431,36 +451,23 @@ struct RecordingBadge: View {
         }
     }
 
-    @ViewBuilder private func levels(_ values: [Double]) -> some View {
-        let balance = display.layout.hasSides ? display.balance : nil
-        if balance == .line {
-            // One continuous line with quiet ends. No second level indicator.
-            Path { path in
-                path.move(to: CGPoint(x: 0, y: 11))
-                for i in 0..<7 {
-                    let x = CGFloat(i * 5)
-                    let height = values[i + 3] * (i.isMultiple(of: 2) ? -10 : 10)
-                    path.addCurve(to: CGPoint(x: x + 5, y: 11),
-                                  control1: CGPoint(x: x + 1.5, y: 11 + height),
-                                  control2: CGPoint(x: x + 3.5, y: 11 + height))
-                }
+    private func levels(_ values: [Double]) -> some View {
+        let sides: SideBalance? = display.layout.hasSides ? (display.balance ?? .low) : nil
+        let count = sides?.count ?? (display.layout.controls.width < 190 ? 9 : 13)
+        let width = sides?.barWidth ?? 3
+        let minimum = width + 0.5
+        let span = (sides?.maxHeight ?? 19.5) - minimum
+        // Comparison waves share the same center sample. A recording always
+        // includes the most recent amplitude in the trailing bar.
+        let offset = display.preview && sides != nil ? (values.count - count) / 2 : values.count - count
+        return HStack(spacing: 2) {
+            ForEach(0..<count, id: \.self) { index in
+                let amplitude = CGFloat(values[offset + index])
+                Capsule().fill(Color.white).frame(width: width, height: minimum + amplitude * span)
             }
-            .stroke(.white, style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
-            .frame(width: 35, height: 22).padding(.trailing, 3).accessibilityHidden(true)
-        } else {
-            let compact = balance == .cluster
-            let count = compact ? 5 : balance == .paired ? 11 :
-                (display.layout.hasSides || display.layout.controls.width < 190 ? 9 : 13)
-            HStack(spacing: 2) {
-                ForEach(0..<count, id: \.self) { index in
-                    let amplitude = values[values.count - count + index]
-                    Capsule().fill(Color.white).frame(width: compact ? 2 : 3,
-                        height: compact ? 2.5 + amplitude * 12 : 3.5 + amplitude * 16)
-                }
-            }
-            .frame(height: 22)
-            .accessibilityHidden(true)
         }
+        .frame(height: 22)
+        .accessibilityHidden(true)
     }
 
     private func close(_ name: String, action: @escaping () -> Void) -> some View {

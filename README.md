@@ -16,7 +16,7 @@ offline with Whisper or bring your own OpenAI or Google API key.
 ## Get started
 
 The Mac preview requires macOS 14 or later on Apple silicon.
-The download above is 0.4.0. This checkout is 0.16.0 (build 24), a local rehearsal for 1.0. See [known limitations and recovery](docs/RELEASE.md).
+The download above is 0.4.0. This checkout is 0.16.1 (build 25), a local rehearsal for 1.0. See [known limitations and recovery](docs/RELEASE.md).
 The ZIP is ad hoc signed and has no Apple notarization. macOS may prevent a
 downloaded build from opening. You can also build it locally with the steps below.
 
@@ -168,12 +168,13 @@ Choose a position in **Settings → Indicator**. The preview uses generated
 levels with the microphone off. **Show on screen** lets you try the real panel.
 
 - **Drop down** is the default. The timer, waveform and Stop appear below the camera.
-- **Both sides** opens across the camera row. The timer sits on the left and
-  the waveform and Stop sit on the right. This can temporarily cover nearby
+- **Both sides** opens across the camera row. The small waveform sits on the left.
+  The timer sits beside Stop on the right. This can temporarily cover nearby
   menu items. Displays without enough room or a cutout use Drop down.
 - **Bottom** centers the indicator above the Dock.
-- **Custom** lets you drag the floating indicator on your desktop during
-  preview or recording. Select **Move on screen** to bring it back.
+- **Custom** lets you move the pill anytime it’s visible, even while transcribing
+  or showing a result. Drag the text or background. A result stays visible while
+  you drag it. Choose **Move on screen** to bring it back.
   The small map reflects the position on your display.
 
 The **Solid–Glass** slider changes the background for all four positions.

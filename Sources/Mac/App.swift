@@ -434,6 +434,12 @@ import SwiftUI
         statusButton?.image = image
         statusButton?.contentTintColor = app.phase == .listening ? .systemRed : nil
         statusButton?.toolTip = "OpenVoiceKey · " + app.statusText
+        // Keep AppKit in charge of the frame from mouse-down to mouse-up.
+        // A completion may change the controls under the pointer in between.
+        if app.movingBadge {
+            display.update(app)
+            return
+        }
         if app.idle && !app.previewing && app.badgeMessage == nil {
             motion.hide(badge, animated: !isSelfTest || animateTestTake)
             activeScreen = nil
@@ -737,8 +743,9 @@ import SwiftUI
                 }
                 guard !stop.isNull, abs(stop.midX / scale - (content.bounds.width - 23)) < 1,
                       abs(stop.midY / scale - content.bounds.midY) < 1, !leftInk.isNull,
-                      rightInk.isNull == (choice == .cluster),
-                      (leftInk.width / scale > 40) == (choice == .paired || choice == .cluster),
+                      !rightInk.isNull, (24...29).contains(rightInk.width / scale),
+                      abs(leftInk.width / scale - (CGFloat(choice.count) * (choice.barWidth + 2) - 2)) <= 1,
+                      leftInk.height / scale <= choice.maxHeight + 1,
                       app.settings.badge == saved, try app.store.load(Settings.self, "settings.json")?.badge == saved
                 else { throw Problem("Misplaced comparison \(choice): \(stop) \(leftInk) \(rightInk)") }
                 try bitmap.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent("Balance-" + choice.letter + ".png"))
@@ -836,9 +843,9 @@ import SwiftUI
                     guard let c = bitmap.colorAt(x: x, y: mid)?.usingColorSpace(.deviceRGB) else { continue }
                     if min(c.redComponent, c.greenComponent, c.blueComponent) > 0.7 {
                         if layout.hasSides {
-                            if x < inset { timer = true }
+                            if x < inset { levels = true }
                             if x >= bitmap.pixelsWide - inset && x < bitmap.pixelsWide - Int(36 * scale) {
-                                levels = true
+                                timer = true
                             }
                         } else {
                             if x < bitmap.pixelsWide / 3 { timer = true }
@@ -954,7 +961,7 @@ import SwiftUI
               persisted.badge == app.settings.badge else { throw Problem("Indicator location failed to persist.") }
         app.preview(false)
         app.moveBadge(frame: restingFrame, visible: restingFrame, display: 456)
-        guard app.settings.badge.displayID == 123 else { throw Problem("Moved outside Custom preview.") }
+        guard app.settings.badge.displayID == 123 else { throw Problem("An invisible pill accepted a stale drag.") }
         app.update(\.badge.position, BadgePosition.notch)
         app.update(\.badge.placement, IndicatorPlacement.drop)
         app.page = .dictate
@@ -1191,7 +1198,57 @@ import SwiftUI
         guard app.scope == .local else { throw Problem("Fixture must use only local events.") }
         animateTestTake = CommandLine.arguments.contains("--check-panel")
         if animateTestTake { app.update(\.badge.placement, IndicatorPlacement.drop) }
-        try await app.testRecognition(in: folder, checkTake: {
+        var heldGrip: Grip?
+        var draggedFrame = CGRect.zero
+        try await app.testRecognition(in: folder, checkPill: {
+            self.animateTestTake = true
+            self.sync()
+            try await Task.sleep(for: .milliseconds(125))
+            let message = self.app.badgeMessage
+            let title = message?.title ?? self.display.status
+            let spot = CGPoint(x: 58, y: 17)
+            guard self.badge.isVisible, !self.badge.isKeyWindow, let content = self.badge.contentView,
+                  let handle = content.hitTest(spot) as? Grip,
+                  !(content.hitTest(CGPoint(x: 197, y: 17)) is Grip) else {
+                throw Problem("Lost drag or covered Stop/Dismiss in \(title).")
+            }
+            if let message, message != .copied {
+                guard !(content.hitTest(CGPoint(x: 156, y: 17)) is Grip),
+                      message != .access || !(content.hitTest(CGPoint(x: 120, y: 17)) is Grip) else {
+                    throw Problem("Drag covered a result action in \(title).")
+                }
+            }
+            if let held = heldGrip {
+                guard held === handle, self.badge.frame == draggedFrame, self.app.movingBadge else {
+                    throw Problem("The pill jumped or dropped the gesture on completion.")
+                }
+                held.mouseUp(with: try dragEvent(.leftMouseUp, spot))
+                heldGrip = nil
+                try await Task.sleep(for: .milliseconds(90))
+                print("PASS · continuous drag across recording, recognition and Copied")
+            }
+            let initial = self.badge.frame
+            handle.mouseDown(with: try dragEvent(.leftMouseDown, spot))
+            handle.mouseDragged(with: try dragEvent(.leftMouseDragged, CGPoint(x: 94, y: 23)))
+            if message == nil {
+                guard self.app.phase == .listening else { throw Problem("No take to move.") }
+                heldGrip = handle
+                draggedFrame = initial.offsetBy(dx: 36, dy: 6)
+                return
+            }
+            if message == .copied {
+                try await Task.sleep(for: .milliseconds(2150))
+                guard self.app.badgeMessage == .copied else { throw Problem("Copied expired during drag.") }
+            }
+            handle.mouseUp(with: try dragEvent(.leftMouseUp, spot))
+            guard self.badge.frame == initial.offsetBy(dx: 36, dy: 6), !self.app.movingBadge,
+                  self.display.layout.frame == self.badge.frame, self.app.badgeMessage == message,
+                  try self.app.store.load(Settings.self, "settings.json")?.badge == self.app.settings.badge else {
+                throw Problem("Drop location or message lost in \(title).")
+            }
+            print("PASS ·", title, "dragged and saved, controls clear, focus unchanged")
+            self.animateTestTake = false
+        }, checkTake: {
             guard self.animateTestTake else { return }
             defer { self.animateTestTake = false }
             let samples = [0.0, 0.15, 0.32, 0.6, 0.95, 0.17, 0.63, 0.29, 0.45, 0.18, 0.8, 0.5, 0.64, 0.11]
@@ -1266,7 +1323,8 @@ import SwiftUI
                           "Models", "Cloud", "History", "Starting", "Incomplete", "Copied", "Download",
                           "Editing", "EditFailed", "Dictionary", "Prompts", "Shortcut", "General", "Typed", "Indicator", "Sounds", "Privacy",
                           "AccessIntro", "AccessGranted", "LoginSetup", "GooglePrompt", "CloudPrompt",
-                          "CustomIndicator", "SideIndicator", "GlassIndicator", "Comparison", "CustomListening", "Guide", "GuideOff", "GuideWaiting", "GuideRetry", "GuideTest", "GuideSuccess", "EnableInsertion",
+                          "CustomIndicator", "SideIndicator", "GlassIndicator", "Comparison", "CustomListening", "CustomConfirmCancel", "CustomStarting",
+                          "CustomTranscribing", "CustomEditing", "SidesListening", "Guide", "GuideOff", "GuideWaiting", "GuideRetry", "GuideTest", "GuideSuccess", "EnableInsertion",
                           "ComboSetup", "ComboGuide", "ComboPassed", "ComboWaiting", "MicChoice", "MicMissing",
                           "SetupModel", "TypeOutput", "Hold", "Practice", "Upgrade", "KeyPass", "VoiceReady",
                           "VoiceTyping", "VoiceRecording", "VoiceResult", "VoiceCheck", "VoiceRetry"]
@@ -1279,13 +1337,14 @@ import SwiftUI
                     for state in states {
                         app.renderFixture(state)
                         sync()
-                        if state == "CustomListening" {
+                        if state.hasPrefix("Custom") && state != "CustomIndicator" {
                             try await Task.sleep(for: .milliseconds(80))
-                            guard app.phase == .listening, app.settings.badge.placement == .custom,
+                            let currentPhase = app.phase
+                            guard !app.idle, app.settings.badge.placement == .custom,
                                   display.options.placement == .custom, app.practice == .off,
                                   let content = badge.contentView,
                                   let handle = content.hitTest(CGPoint(x: 84, y: 15)) as? Grip,
-                                  !(content.hitTest(CGPoint(x: 197, y: 17)) is Grip) else {
+                                  (content.hitTest(CGPoint(x: 197, y: 17)) is Grip) == (currentPhase != .listening) else {
                                 throw Problem("Recording drag missing. \(app.phase) \(app.practice) \(display.options.placement) \(badge.frame)")
                             }
                             // Exercise the same path as a physical drag. The screen from
@@ -1298,19 +1357,46 @@ import SwiftUI
                             handle.mouseUp(with: try dragEvent(.leftMouseUp, CGPoint(x: 84, y: 15)))
                             print("Drag bounds", screen.visibleFrame, dragBounds, activeScreen?.visibleFrame ?? .zero, app.settings.badge.x, app.settings.badge.y)
                             let stored = try app.store.load(Settings.self, "settings.json")?.badge
-                            guard app.phase == .listening, display.layout.frame == target, badge.frame == target,
+                            guard app.phase == currentPhase, display.layout.frame == target, badge.frame == target,
                                   stored == app.settings.badge else {
                                 throw Problem("Custom drag \(app.phase) expected \(target) got \(display.layout.frame), panel \(badge.frame) saved \(stored == app.settings.badge) \(app.error)")
                             }
-                            print("PASS ·", prefix, "custom drag while listening, Stop exclusion, session and saved location")
+                            print("PASS ·", prefix + state, "control boundaries, session and saved location")
                         }
-                        if state == "Listening" {
-                            for sample in [0.1, 0.4, 0.7, 0.25, 0.6, 0.94, 0.78, 0.3, 0.5, 0.7, 0.45, 0.25, 0.12] {
+                        if state == "Listening" || state == "SidesListening" {
+                            for sample in [0.1, 0.4, 0.7, 0.25, 0.6, 1.0, 0.78, 0.3, 0.5, 0.7, 0.45, 0.25, 0.12] {
                                 display.meter(app.time, sample)
                             }
                         }
                         try await capture(prefix + state)
                         guard view.bounds.size == size else { throw Problem("Window size changed in " + state) }
+                        if state == "SidesListening", display.layout.hasSides, let content = badge.contentView {
+                            guard let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { throw Problem("Missing live B1.") }
+                            content.cacheDisplay(in: content.bounds, to: bitmap)
+                            let scale = CGFloat(bitmap.pixelsHigh) / content.bounds.height
+                            let end = Int(display.layout.extensionWidth * scale)
+                            var columns = 0, tallest = 0, width = CGRect.null
+                            var inBar = false
+                            for x in 0..<end {
+                                var height = 0
+                                for y in 0..<bitmap.pixelsHigh {
+                                    guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                                    if c.alphaComponent > 0.5 && min(c.redComponent,c.greenComponent,c.blueComponent) > 0.5 {
+                                        height += 1
+                                        width = width.union(CGRect(x: x, y: y, width: 1, height: 1))
+                                    }
+                                }
+                                if height > 0 && !inBar { columns += 1 }
+                                inBar = height > 0
+                                tallest = max(height,tallest)
+                            }
+                            guard columns == 11, abs(width.width / scale - 53) <= 1,
+                                  abs(CGFloat(tallest) / scale - 15) <= 1, display.balance == nil else {
+                                throw Problem("Expected 11 B1 bars, 53 × 15. Got \(columns), \(width) at \(scale).")
+                            }
+                            try bitmap.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent(prefix + "B1.png"))
+                            print("PASS ·", prefix, "live B1, 11 bars, 53 × 15 at full amplitude")
+                        }
                         let testBadge = ["KeyPass", "VoiceReady", "VoiceRecording", "VoiceResult"].contains(state)
                         if state == "Listening" || state == "ConfirmCancel" || testBadge, let content = badge.contentView {
                             content.layoutSubtreeIfNeeded()

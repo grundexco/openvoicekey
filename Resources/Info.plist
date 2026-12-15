@@ -7,7 +7,7 @@
     <key>CFBundleExecutable</key><string>OpenVoiceKey</string>
     <key>CFBundleIdentifier</key><string>io.github.grundexco.openvoicekey</string>
     <key>CFBundleIconFile</key><string>OpenVoiceKey.icns</string>
-    <key>CFBundleVersion</key><string>24</string>
+    <key>CFBundleVersion</key><string>25</string>
     <key>CFBundleShortVersionString</key><string>VERSION</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>

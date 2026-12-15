@@ -95,9 +95,8 @@ struct IndicatorOptions: Codable, Equatable {
             }
         }
     }
-    func canDrag(preview: Bool, recording: Bool = false) -> Bool {
-        placement == .custom && (preview || recording)
-    }
+    // Every visible Custom surface is movable, independent of session phase.
+    var canDrag: Bool { placement == .custom }
     private var savedGlass: Double?
     var glass: Double {
         get { min(1, max(0, savedGlass ?? 0)) }

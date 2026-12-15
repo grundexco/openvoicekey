@@ -376,7 +376,7 @@ private struct IndicatorSettings: View {
                     let active = choice == selected
                     Button { app.compareSides(choice) } label: {
                         HStack(spacing: 10) {
-                            Text(choice.letter).font(.callout.bold()).frame(width: 22, height: 22)
+                            Text(choice.letter).font(.caption.bold()).frame(width: 22, height: 22)
                                 .background(active ? theme.selected : .primary.opacity(0.06), in: Circle())
                             Text(choice.rawValue).font(.callout.weight(.medium))
                                 .frame(width: 82, alignment: .leading)
@@ -401,7 +401,7 @@ private struct IndicatorSettings: View {
                 Text("Position").font(.headline)
                 Spacer()
                 if selected == .sides && app.canCompareSides && screen?.indicatorLayout(app.settings.badge, message: false).hasSides == true {
-                    Button("Compare") { app.compareSides(.original) }
+                    Button("Compare") { app.compareSides(.low) }
                         .buttonStyle(.plain).foregroundStyle(theme.accent).padding(.trailing, 10)
                 }
                 Button {
@@ -422,7 +422,7 @@ private struct IndicatorSettings: View {
                 screenRevision += 1
             }
             if selected == .custom {
-                Label("Drag the floating indicator on your desktop, even while recording.", systemImage: "hand.draw")
+                Label("Drag the pill anytime, including after dictation.", systemImage: "hand.draw")
                     .font(.callout).foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
             } else if selected == .sides && screen?.indicatorLayout(app.settings.badge, message: false).hasSides != true {
                 Text("This display has no room beside the camera. It uses Drop down.")

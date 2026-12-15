@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.16.1 · Build 25 · Unreleased Mac rehearsal
+
+- Drag the Custom pill through recording, transcription and results. Keep actions clickable and pause message dismissal during a drag.
+- Use the B1 waveform for Both sides. Keep the timer next to Stop and limit the 11 bars on the left to 15 points high.
+
 ## 0.16.0 · Build 24 · Unreleased Mac rehearsal
 
 - Show all five destinations in Setup. Ask separately for Accessibility only when typing needs it.

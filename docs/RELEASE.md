@@ -1,14 +1,14 @@
 # Mac installation and recovery
 
-**Status · 0.16.0 (24) is a local rehearsal.** The public preview is older. The rehearsal is ad hoc signed. No public distribution or broad editor compatibility claim is approved.
+**Status · 0.16.1 (25) is a local rehearsal.** The public preview is older. The rehearsal is ad hoc signed. No public distribution or broad editor compatibility claim is approved.
 
 ## What changed
 
 Setup separates the destination choice from Accessibility. Only typing requires that permission. Open at login is selected initially and applied when a new user finishes setup. General reflects the actual macOS Login Items state. Right Option remains the default, with Option + Space and Right Command as quick alternatives. Models now leads to a per-model System prompt editor. Prompt editing stays optional.
 
-The position map reflects the current display. Drag Custom on the desktop while previewing or recording. One slider sets the background across all positions. Both floating positions fade in with a brief edge highlight when motion is allowed.
+The position map reflects the current display. Drag Custom at any stage, including while transcribing or viewing a result. A message waits until you let go before its timer restarts. One slider sets the background across all positions. Both floating positions fade in with a brief edge highlight when motion is allowed.
 
-Settings → Indicator has one choice of position. Drop down remains the default. Both sides opens in the camera row and can temporarily cover adjacent menus. It falls back to Drop down on displays without space for both controls or without a cutout. Bottom and Custom share the same waveform and Stop control. Previously saved corner and top placements appear under Custom.
+Settings → Indicator has one choice of position. Drop down remains the default. Both sides places a low-profile waveform on the left and the timer beside Stop on the right. It opens in the camera row and can temporarily cover adjacent menus. It falls back to Drop down on displays without space for both controls or without a cutout. Bottom and Custom share the same waveform and Stop control. Previously saved corner and top placements appear under Custom.
 
 Luma replaces Felt and is the default when no pack was selected. Saved Glass and Ceramic choices, volume, mute and processing settings are preserved. Choose a pack or open Classics under Settings → Sounds. Start + stop previews the pair with the microphone off.
 

@@ -279,7 +279,12 @@ final class Shortcut {
 
     private func modifier(_ event: NSEvent) {
         if usesHold { modifier(event.keyCode, flags: event.modifierFlags) }
-        else { deliverModifier(tap.receive(event)) }
+        else if simulated {
+            // A generated tap must not sample unrelated physical input between
+            // events. Mixed-key cancellation has explicit count fixtures.
+            deliverModifier(tap.receive(code: event.keyCode, flags: event.modifierFlags,
+                                        count: 0, time: event.timestamp))
+        } else { deliverModifier(tap.receive(event)) }
     }
 
     // A missed release must never let a take run to the recording limit.

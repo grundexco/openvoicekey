@@ -92,8 +92,7 @@ import Foundation
         for anchor in BadgePosition.allCases {
             var badge = IndicatorOptions()
             badge.position = anchor
-            precondition(!badge.canDrag(preview: false))
-            precondition(badge.canDrag(preview: true) == (anchor != .notch && anchor != .bottom))
+            precondition(badge.canDrag == (anchor != .notch && anchor != .bottom))
         }
         precondition(SetupStep.steps.count == 5 && SetupStep.accessibility.number == 3 && SetupStep.hotkey.number == 4)
         for destination in Destination.allCases {
@@ -116,7 +115,7 @@ import Foundation
         style.glass = 0.65
         for choice in IndicatorPlacement.allCases {
             style.placement = choice
-            precondition(style.canDrag(preview: false, recording: true) == (choice == .custom))
+            precondition(style.canDrag == (choice == .custom))
             let copy = try JSONDecoder().decode(IndicatorOptions.self, from: JSONEncoder().encode(style))
             precondition(copy.glass == 0.65 && copy.placement == choice)
         }
@@ -133,7 +132,7 @@ import Foundation
             precondition(decoded == options && decoded.menuIcon == icon)
         }
         precondition(Settings().output == .cursor && Settings().pasteFallback)
-        print("PASS · hardware notch alignment with a side Dock, Custom dragging in preview and while recording")
+        print("PASS · hardware notch alignment with a side Dock, drag permission based on placement alone")
         precondition(Set(Cue.allCases.map(\.rawValue)).count == 6)
         precondition(SoundOptions().enabled && SoundOptions().processing)
         var oldSound = try JSONDecoder().decode(SoundOptions.self, from: Data(#"{"enabled":false,"volume":0.3,"processing":true}"#.utf8))
@@ -244,7 +243,7 @@ import Foundation
         precondition(IndicatorPlacement.allCases == [.drop, .sides, .bottom, .custom])
         for legacy in [BadgePosition.topLeft, .top, .topRight, .bottomLeft, .bottomRight] {
             options.position = legacy
-            precondition(options.placement == .custom && options.canDrag(preview: true))
+            precondition(options.placement == .custom && options.canDrag)
             let original = layout(housing)
             options.placement = .custom
             precondition(options.position == legacy && layout(housing) == original)
@@ -255,8 +254,7 @@ import Foundation
             let saved = try! JSONEncoder().encode(options)
             let restored = try! JSONDecoder().decode(IndicatorOptions.self, from: saved)
             precondition(restored.placement == choice && restored == options)
-            precondition(restored.canDrag(preview: true) == (choice == .custom))
-            precondition(!restored.canDrag(preview: false))
+            precondition(restored.canDrag == (choice == .custom))
         }
         precondition(layout(housing).frame.origin == CGPoint(x: 200, y: 350) && options.displayID == 55)
         options.placement = .drop

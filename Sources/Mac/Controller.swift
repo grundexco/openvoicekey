@@ -772,9 +772,39 @@ enum BadgeMessage: Equatable {
         onChange?()
     }
 
+    // A drag can outlast recognition or a short result message. Keep the same
+    // gesture alive and write the final position once, on mouse-up.
+    private(set) var movingBadge = false
+    private var customBadgeVisible: Bool {
+        settings.badge.canDrag && (previewing || !idle || badgeMessage != nil)
+            && practice != .recording && badgeMessage?.isTrial != true && badgeMessage?.isSample != true
+    }
+
+    func beginBadgeMove() -> Bool {
+        guard customBadgeVisible else { return false }
+        movingBadge = true
+        messageTimer?.cancel()
+        messageTimer = nil
+        return true
+    }
+
+    func finishBadgeMove(_ window: NSWindow?) {
+        guard movingBadge else { return }
+        movingBadge = false
+        if let message = badgeMessage { scheduleDismissal(message) }
+        if let window, let screen = window.screen ?? NSScreen.main, settings.badge.canDrag {
+            persistBadge(frame: window.frame, visible: screen.visibleFrame, display: screen.identifierNumber)
+        } else {
+            onChange?()
+        }
+    }
+
     func moveBadge(frame: CGRect, visible: CGRect, display: UInt32?) {
-        guard settings.badge.canDrag(preview: idle && previewing,
-              recording: !practice.active && (phase == .starting || phase == .listening)) else { return }
+        guard customBadgeVisible else { return }
+        persistBadge(frame: frame, visible: visible, display: display)
+    }
+
+    private func persistBadge(frame: CGRect, visible: CGRect, display: UInt32?) {
         var next = settings
         next.badge.place(frame, in: visible, display: display)
         save(next)
@@ -1230,6 +1260,10 @@ enum BadgeMessage: Equatable {
         // BadgeDisplay belongs to the nonactivating panel, which does not
         // observe the setup view's published state. Always sync on display.
         onChange?()
+        if !movingBadge { scheduleDismissal(message) }
+    }
+
+    private func scheduleDismissal(_ message: BadgeMessage) {
         messageTimer = Task { [weak self] in
             let duration = message.isTrial ? 3 : (message == .copied ? 2 : 7)
             do { try await Task.sleep(for: .seconds(duration)) } catch { return }
@@ -1444,14 +1478,16 @@ extension Controller {
             }
             scope = .local
             if state != "Incomplete" { page = .setup }
-        case "Starting", "Listening", "ConfirmCancel", "Transcribing", "Editing", "CustomListening":
-            if state == "CustomListening" { settings.badge.placement = .custom }
+        case "Starting", "Listening", "ConfirmCancel", "Transcribing", "Editing", "CustomListening",
+             "CustomConfirmCancel", "CustomTranscribing", "CustomEditing", "CustomStarting", "SidesListening":
+            if state.hasPrefix("Custom") { settings.badge.placement = .custom }
+            if state == "SidesListening" { settings.badge.placement = .sides }
             let id = session.begin()!
-            if state != "Starting" { _ = session.transition(id, to: .listening) }
-            if state == "Transcribing" || state == "Editing" { _ = session.transition(id, to: .decoding) }
-            if state == "ConfirmCancel" { escapeDeadline = ContinuousClock.now.advanced(by: .seconds(2)) }
-            editing = state == "Editing"
-            seconds = 8
+            if !state.hasSuffix("Starting") { _ = session.transition(id, to: .listening) }
+            if state.hasSuffix("Transcribing") || state.hasSuffix("Editing") { _ = session.transition(id, to: .decoding) }
+            if state.hasSuffix("ConfirmCancel") { escapeDeadline = ContinuousClock.now.advanced(by: .seconds(2)) }
+            editing = state.hasSuffix("Editing")
+            seconds = state == "SidesListening" ? 24 : 8
         case "Review", "Fallback", "Copied", "EditFailed":
             settings.output = .review
             last = demo
@@ -1512,7 +1548,7 @@ extension Controller {
             page = .settings
             preferences = .recording
             settings.badge.placement = .sides
-            sideBalance = .paired
+            sideBalance = .low
             previewing = true
         case "CustomIndicator", "SideIndicator", "GlassIndicator":
             page = .settings
@@ -1574,7 +1610,7 @@ extension Controller {
         insertionAllowed = insertion
     }
 
-    func testRecognition(in folder: URL, checkTake: () async throws -> Void,
+    func testRecognition(in folder: URL, checkPill: () async throws -> Void, checkTake: () async throws -> Void,
                          press: (Bool) throws -> Void, tap: () throws -> Void) async throws {
         guard testing else { throw Problem("Use an isolated test session.") }
         let speech = try AVAudioFile(forReading: folder.appendingPathComponent("sample.wav"))
@@ -1653,11 +1689,13 @@ extension Controller {
             let fieldAtStop = fixtureTarget
             fixtureTarget = nil
             try tap()
+            guard phase == .listening else { throw Problem("Fixture start tap skipped. \(phase) \(page) \(scope)") }
             // Visit other apps while listening, then return and stop in the
             // same event turn. A stale activation for the correct PID is safe.
             if visit { for pid: pid_t in [101, 202, 303, 101] { frontApplicationChanged(to: pid) } }
             fixtureTarget = fieldAtStop
             try tap()
+            guard phase == .decoding else { throw Problem("Fixture stop tap skipped. \(phase) \(page) \(scope)") }
             frontApplicationChanged(to: 101)
             if moved {
                 frontApplicationChanged(to: 202)
@@ -1682,7 +1720,9 @@ extension Controller {
         }
         testAccess(mic: .authorized, insertion: true)
         try await runTake(moved: true)
-        guard !activated, editor.string == before, badgeMessage == .copy else { throw Problem("Lost focus opened a window or inserted text.") }
+        guard !activated, editor.string == before, badgeMessage == .copy else {
+            throw Problem("Lost focus. Activated \(activated), changed \(editor.string != before), message \(String(describing: badgeMessage)), phase \(phase), error \(error)")
+        }
         badgeCopy()
         guard !activated, board.string(forType: .string) == last.text, badgeMessage == .copied else {
             throw Problem("Nonactivating Copy failed.")
@@ -1848,6 +1888,35 @@ extension Controller {
         update(\.activation, Activation.toggle)
         print("PASS · Right Option Hold through Whisper, short tap, repeat, mic-off practice, interruption and release")
         try await testVoicePractice(buffer: buffer, board: board, tap: tap, press: press)
+        if CommandLine.arguments.contains("--check-panel") {
+            let savedPosition = settings.badge
+            update(\.badge.placement, IndicatorPlacement.custom)
+            update(\.output, Destination.both)
+            fixtureTarget = nil
+            let sample = CaptureBuffer(rate: speech.processingFormat.sampleRate)
+            sample.append(buffer)
+            testInput = sample
+            try tap()
+            try await checkPill() // start dragging, then stop without releasing the pointer
+            try tap()
+            guard phase == .decoding && movingBadge else { throw Problem("Stop interrupted Custom drag.") }
+            await work?.value
+            guard badgeMessage == .copied, board.string(forType: .string) == self.last?.text else {
+                throw Problem("Expected a local take to produce the Copied pill.")
+            }
+            let copies = board.changeCount
+            try await checkPill()
+            try await Task.sleep(for: .milliseconds(2240))
+            guard badgeMessage == nil, !movingBadge else { throw Problem("Released Copied did not expire.") }
+            for message in [BadgeMessage.copy, .review, .access, .attention, .failed] {
+                display(message)
+                try await checkPill()
+                guard badgeMessage == message else { throw Problem("Drag triggered a result action.") }
+            }
+            guard board.changeCount == copies, !activated else { throw Problem("Dragging delivered a second copy or opened the app.") }
+            dismissMessage()
+            update(\.badge, savedPosition)
+        }
         if CommandLine.arguments.contains("--test-failed-exit") {
             throw Problem("Intentional test failure with Metal loaded.")
         }
