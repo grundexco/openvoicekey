@@ -16,7 +16,7 @@ offline with Whisper or bring your own OpenAI or Google API key.
 ## Get started
 
 The Mac preview requires macOS 14 or later on Apple silicon.
-The download above is 0.4.0. This checkout and its synthetic screenshots are 0.13.1 (build 21), a local rehearsal for 1.0. See [known limitations and recovery](docs/RELEASE.md).
+The download above is 0.4.0. This checkout is 0.14.0 (build 22), a local rehearsal for 1.0. See [known limitations and recovery](docs/RELEASE.md).
 The ZIP is ad hoc signed and has no Apple notarization. macOS may prevent a
 downloaded build from opening. You can also build it locally with the steps below.
 
@@ -189,13 +189,14 @@ Mac clipboard leaves the slot intact.
 
 ## Sound feedback
 
-**Glass** is the default. Two rounded notes rise to start and fall to stop.
-**Ceramic** layers a soft key impact and a brief ring.
-Each profile plays one quiet cue if processing takes longer than 650 ms. Completion, errors and cancellation have distinct sounds.
-All [twelve original stereo cues](Resources/Sounds/CREDITS.md) play offline.
+**Luma** is the default. In **Settings → Sounds**, select a pack to hear
+its Start cue. Try **Start + stop** to compare both cues or play any of
+the six sounds individually. Previews leave the microphone off.
 
-Use the speaker on **Dictate** to mute feedback. In **Settings → Sounds** you can adjust
-the volume, turn off the processing cue or preview each sound with the mic off.
+Choose from eleven [lossless packs](Resources/Sounds/CREDITS.md) or open
+**Classics** for Glass and Ceramic. All sounds play offline. The speaker
+on **Dictate** mutes feedback. Adjust volume in Sounds, where you can also
+turn off the single processing cue for waits longer than 650 ms.
 
 ![Sound volume and previews](docs/sounds.png)
 

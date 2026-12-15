@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.14.0 · Build 22 · Unreleased Mac rehearsal
+
+- Make Luma the default for new profiles, unset preferences and retired Felt selections.
+- Add ten more lossless sound packs and keep Glass and Ceramic in Classics.
+- Preview a Start and Stop pair or any individual cue in Settings → Sounds.
+- Load only the selected pack. Preserve volume, mute and processing preferences.
+
 ## 0.13.1 · Build 21 · Unreleased Mac rehearsal
 
 - Use one waveform and recording height. Extend both sides opens a single panel from the notch, replacing the detached side layouts.

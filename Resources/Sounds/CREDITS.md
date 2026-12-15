@@ -1,12 +1,13 @@
 # OpenVoiceKey sound effects
 
-Glass and Ceramic are original synthesized cues released under the project’s
-MIT license. The twelve 48 kHz, 24-bit stereo PCM files contain no samples
-from recordings or third-party sound packs.
+All 78 stereo cues are original synthesizer work released under the project's
+MIT license. They use no recordings or third-party samples.
 
-Glass uses a pair of pitched resonances and a longer decay. Ceramic layers a muted switch and a short pair of
-resonances that simulate a porcelain keycap. All use a
-rounded attack, short stereo reflections and a tapered release.
+Luma, Undertow, Kite, Honey, Viola, Vesper, Aurora, Parallax, Prism, Arc and
+Daybreak use 96 kHz, 24-bit lossless FLAC. These files are the masters.
+Glass and Ceramic use 48 kHz, 24-bit PCM WAV. To regenerate those two
+classic packs, run `python3 Scripts/render_sounds.py` with NumPy.
 
-Run `python3 Scripts/render_sounds.py` with NumPy to reproduce the masters.
-Building and playing the bundled sounds needs neither Python nor a network.
+Each set contains Start, Stop, Processing, Done, Error and Cancel.
+The app plays the bundled files locally with macOS audio services.
+Playback uses the device's current output rate.

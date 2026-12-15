@@ -206,33 +206,61 @@ import Foundation
         var played = [Cue]()
         let assets = URL(fileURLWithPath: "Resources/Sounds", isDirectory: true)
         var distinct = Set<Data>()
-        for file in SoundProfile.allCases.flatMap({ profile in Cue.allCases.map(profile.file) }) {
+        for (file, cue) in SoundProfile.allCases.flatMap({ profile in Cue.allCases.map { (profile.file($0), $0) } }) {
             let url = assets.appendingPathComponent(file)
-            distinct.insert(try Data(contentsOf: url))
+            let bytes = try Data(contentsOf: url)
+            distinct.insert(bytes)
+            let lossless = url.pathExtension == "flac"
             let sound = try AVAudioFile(forReading: url)
             let format = sound.processingFormat
-            precondition(format.sampleRate == 48_000 && format.channelCount == 2)
-            precondition(sound.fileFormat.streamDescription.pointee.mBitsPerChannel == 24)
+            precondition(format.sampleRate == (lossless ? 96_000 : 48_000) && format.channelCount == 2)
+            if lossless {
+                // Core Audio reports 0 bits per channel for compressed formats.
+                // The FLAC STREAMINFO record carries the original PCM depth.
+                precondition(bytes.starts(with: "fLaC".utf8) && bytes[4] & 0x7f == 0)
+                let stream = bytes[18..<26].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+                precondition(((stream >> 36) & 31) + 1 == 24)
+                precondition(UInt64(sound.length) == stream & 0xfffffffff)
+            } else {
+                precondition(sound.fileFormat.streamDescription.pointee.mBitsPerChannel == 24)
+            }
+            let playback = NSSound(data: bytes)!
+            precondition(abs(playback.duration - Double(sound.length) / format.sampleRate) < 0.001)
             let decoded = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(sound.length))!
             try sound.read(into: decoded)
+            var channelPeaks = [Float]()
             for side in 0..<2 {
                 let samples = UnsafeBufferPointer(start: decoded.floatChannelData![side], count: Int(decoded.frameLength))
                 precondition(samples.first == 0 && samples.last == 0)
                 precondition(samples.allSatisfy { $0.isFinite && abs($0) <= 0.50 })
-                precondition(samples.contains { abs($0) > 0.12 })
+                channelPeaks.append(samples.reduce(Float(0)) { max($0, abs($1)) })
                 // Catch hard discontinuities or unexpectedly sharp transients.
                 precondition(zip(samples, samples.dropFirst()).allSatisfy { abs($1 - $0) < 0.04 })
             }
+            if lossless {
+                // The master peak is measured across both channels. Stereo
+                // placement should never leave a dead or weak channel.
+                let peak = channelPeaks.max()!
+                precondition(channelPeaks.min()! > 0.70 * peak, file)
+                switch cue {
+                case .processing: precondition((0.05...0.10).contains(peak) && playback.duration < 0.070, file)
+                case .complete, .cancel: precondition((0.08...0.18).contains(peak), file)
+                case .down, .up, .failed: precondition((0.12...0.30).contains(peak), file)
+                }
+            } else {
+                precondition(channelPeaks.allSatisfy { $0 > 0.12 }, file)
+            }
         }
-        let shipped = try FileManager.default.contentsOfDirectory(atPath: assets.path).filter { $0.hasSuffix(".wav") }
+        let shipped = try FileManager.default.contentsOfDirectory(atPath: assets.path).filter { $0 != "CREDITS.md" && !$0.hasPrefix(".") }
         precondition(Set(shipped) == Set(SoundProfile.allCases.flatMap { profile in Cue.allCases.map(profile.file) }))
-        precondition(distinct.count == 12)
+        precondition(distinct.count == 78)
         let feedback = Feedback(directory: assets) { cue, sound in
             precondition(sound.duration > 0 && sound.duration < 0.4)
             precondition(abs(sound.volume - 0.42) < 0.01)
             played.append(cue)
             return false
         }
+        precondition(feedback.activeProfile == nil && feedback.loaded && feedback.activeProfile == nil)
         let options = SoundOptions()
         for cue in Cue.allCases { feedback.play(cue, options) }
         precondition(played == Cue.allCases)
@@ -241,7 +269,7 @@ import Foundation
             var selected = options
             selected.profile = profile
             for cue in Cue.allCases { feedback.play(cue, selected) }
-            precondition(played == Cue.allCases)
+            precondition(played == Cue.allCases && feedback.activeProfile == profile)
             played.removeAll()
         }
         feedback.play(.down, SoundOptions(enabled: false))
@@ -259,7 +287,12 @@ import Foundation
         feedback.play(.cancel, options)
         try await Task.sleep(for: .milliseconds(800))
         precondition(played == [.up, .complete, .up, .processing, .failed, .up, .cancel])
-        print("PASS · twelve decoded sounds, two profiles, mute, release timing, delayed processing and cancellation")
+        played.removeAll()
+        feedback.afterStop(options)
+        feedback.prepare(.honey)
+        try await Task.sleep(for: .milliseconds(750))
+        precondition(played == [.up] && feedback.activeProfile == .honey)
+        print("PASS · 78 distinct stereo sounds, 13 profiles, mute, release timing, delayed processing, cancellation and live switching")
         let bare = Shortcut.capture(code: 0, flags: [], characters: "a")!
         precondition(bare.modifiers == 0 && bare.label == "A")
         let chord = Shortcut.capture(code: 2, flags: [.option, .control], characters: "d")!

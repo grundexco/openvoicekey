@@ -550,6 +550,21 @@ import SwiftUI
             app.preferences = group
             try await capture("Settings-" + group.rawValue)
         }
+        app.preferences = .sound
+        let originalSound = app.settings.sound
+        guard originalSound.profile == .luma else { throw Problem("Expected Luma on a fresh profile.") }
+        for pack in SoundProfile.allCases {
+            app.update(\.sound.profile, pack)
+            var expected = originalSound
+            expected.profile = pack
+            guard let stored = try app.store.load(Settings.self, "settings.json"),
+                  stored.sound == expected, app.settings.sound == expected, app.idle else {
+                throw Problem("Failed to select and persist " + pack.rawValue)
+            }
+            if pack == .ceramic { try await capture("ClassicSound") }
+        }
+        app.update(\.sound, originalSound)
+        print("PASS · Luma on first launch and all 13 sound choices persisted in the app without starting capture")
         app.preferences = .recording
         for icon in MenuIcon.allCases {
             app.update(\.badge.menuIcon, icon)

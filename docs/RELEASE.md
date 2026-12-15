@@ -1,12 +1,12 @@
 # Mac installation and recovery
 
-**Status · 0.13.1 (21) is a local rehearsal.** The public preview is older. The rehearsal is ad hoc signed. No public distribution or broad editor compatibility claim is approved.
+**Status · 0.14.0 (22) is a local rehearsal.** The public preview is older. The rehearsal is ad hoc signed. No public distribution or broad editor compatibility claim is approved.
 
 ## What changed
 
 Recording uses one waveform. Choose Drop down or Extend both sides in Settings → Indicator. Both previous side placements now use the joined expansion.
 
-Glass replaces Felt. Saved Ceramic choices, volume, mute and processing settings are preserved.
+Luma replaces Felt and is the default when no pack was selected. Saved Glass and Ceramic choices, volume, mute and processing settings are preserved. Choose a pack or open Classics under Settings → Sounds. Start + stop previews the pair with the microphone off.
 
 Compare local models by download size in Setup and Models. Use the hotkey test for microphone-off feedback below the camera. Try a 20-second local voice sample with an optional typing check. Choose what closing the window does in Setup or Settings → General.
 

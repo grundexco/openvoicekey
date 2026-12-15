@@ -12,36 +12,52 @@ enum Cue: String, CaseIterable, Codable {
         case .cancel: return "xmark"
         }
     }
-
-    var filename: String { rawValue + ".wav" }
 }
 
 enum SoundProfile: String, Codable, CaseIterable {
+    case luma = "Luma", undertow = "Undertow", kite = "Kite", honey = "Honey"
+    case viola = "Viola", vesper = "Vesper", aurora = "Aurora", parallax = "Parallax"
+    case prism = "Prism", arc = "Arc", daybreak = "Daybreak"
     case glass = "Glass", ceramic = "Ceramic"
 
-    init(from decoder: Decoder) throws {
-        let data = try decoder.singleValueContainer()
-        let value = try data.decode(String.self)
-        // Keep the rest of the profile intact when upgrading a retired sound.
-        if value == "Felt" { self = .glass; return }
-        guard let profile = Self(rawValue: value) else {
-            throw DecodingError.dataCorruptedError(in: data, debugDescription: "Unknown sound profile")
-        }
-        self = profile
-    }
+    static let standard: Self = .luma
+    var classic: Bool { self == .glass || self == .ceramic }
 
-    func file(_ cue: Cue) -> String { rawValue + "-" + cue.filename }
+    func file(_ cue: Cue) -> String {
+        rawValue + "-" + cue.rawValue + (classic ? ".wav" : ".flac")
+    }
 }
 
-struct SoundOptions: Codable, Equatable {
+struct SoundOptions: Equatable {
     var enabled = true
     var volume = 0.42
     var processing = true
-    // Optional for settings saved before profiles were introduced.
-    private(set) var selectedProfile: SoundProfile?
-    var profile: SoundProfile {
-        get { selectedProfile ?? .glass }
-        set { selectedProfile = newValue }
+    var profile = SoundProfile.standard
+}
+
+extension SoundOptions: Codable {
+    // Earlier apps reject unfamiliar selectedProfile values and can't then
+    // open settings. Give newer choices a separate optional key for rollback.
+    private enum Keys: String, CodingKey { case enabled, volume, processing, selectedProfile, pack }
+
+    init(from decoder: Decoder) throws {
+        let data = try decoder.container(keyedBy: Keys.self)
+        enabled = try data.decode(Bool.self, forKey: .enabled)
+        volume = try data.decode(Double.self, forKey: .volume)
+        processing = try data.decode(Bool.self, forKey: .processing)
+        if let pack = try data.decodeIfPresent(String.self, forKey: .pack) {
+            profile = SoundProfile(rawValue: pack) ?? .standard
+        } else if let earlier = try data.decodeIfPresent(String.self, forKey: .selectedProfile), earlier != "Felt" {
+            profile = try data.decode(SoundProfile.self, forKey: .selectedProfile)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var data = encoder.container(keyedBy: Keys.self)
+        try data.encode(enabled, forKey: .enabled)
+        try data.encode(volume, forKey: .volume)
+        try data.encode(processing, forKey: .processing)
+        try data.encode(profile, forKey: profile.classic ? .selectedProfile : .pack)
     }
 }
 

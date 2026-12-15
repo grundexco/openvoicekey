@@ -108,21 +108,26 @@ import Foundation
         }
         precondition(Settings().output == .cursor && Settings().pasteFallback)
         print("PASS · hardware notch alignment with a side Dock, dragging only in Custom preview")
-        precondition(Set(Cue.allCases.map(\.filename)).count == 6)
+        precondition(Set(Cue.allCases.map(\.rawValue)).count == 6)
         precondition(SoundOptions().enabled && SoundOptions().processing)
         var oldSound = try JSONDecoder().decode(SoundOptions.self, from: Data(#"{"enabled":false,"volume":0.3,"processing":true}"#.utf8))
-        precondition(oldSound.profile == .glass && !oldSound.enabled && oldSound.volume == 0.3)
+        precondition(oldSound.profile == .luma && !oldSound.enabled && oldSound.volume == 0.3)
         let retired = try JSONDecoder().decode(SoundOptions.self, from: Data(#"{"enabled":false,"volume":0.16,"processing":false,"selectedProfile":"Felt"}"#.utf8))
-        precondition(retired.profile == .glass && !retired.enabled && !retired.processing && retired.volume == 0.16)
+        precondition(retired.profile == .luma && !retired.enabled && !retired.processing && retired.volume == 0.16)
         let migrated = try JSONEncoder().encode(retired)
         precondition(!String(decoding: migrated, as: UTF8.self).contains("Felt"))
-        precondition(SoundOptions().profile == .glass && SoundProfile.allCases == [.glass, .ceramic])
+        precondition(SoundOptions().profile == .luma && Settings().sound.profile == .luma)
+        precondition(SoundProfile.allCases == [.luma, .undertow, .kite, .honey, .viola, .vesper, .aurora,
+                                              .parallax, .prism, .arc, .daybreak, .glass, .ceramic])
         precondition((try? JSONDecoder().decode(SoundProfile.self, from: Data(#""Future""#.utf8))) == nil)
-        print("PASS · Glass default and retired sound migration preserve volume, mute and processing")
+        print("PASS · Luma default and retired sound migration preserve volume, mute and processing")
         for profile in SoundProfile.allCases {
             oldSound.profile = profile
             let restored = try JSONDecoder().decode(SoundOptions.self, from: JSONEncoder().encode(oldSound))
             precondition(restored.profile == profile && restored == oldSound)
+            let fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(restored)) as! [String: Any]
+            precondition(fields[profile.classic ? "selectedProfile" : "pack"] as? String == profile.rawValue)
+            precondition(fields[profile.classic ? "pack" : "selectedProfile"] == nil)
         }
         try preferences()
         try guidedSetup()

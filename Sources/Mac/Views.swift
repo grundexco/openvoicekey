@@ -52,6 +52,199 @@ private struct ApplicationReference: NSViewRepresentable {
     func updateNSView(_ nsView: NSImageView, context: Context) {}
 }
 
+private extension SoundProfile {
+    // Keep the swatches consistent with the listening room.
+    var appearance: (detail: String, light: UInt32, mid: UInt32, dark: UInt32) {
+        switch self {
+        case .luma:     ("Two soft, rounded tones", 0xe3b6ff, 0x8bdce0, 0x8a68c3)
+        case .undertow: ("A deep, rising swell", 0x83c0ec, 0x6177ba, 0x254f79)
+        case .kite:     ("A breathy flute glide", 0xc0e7df, 0x67b9bc, 0x507a97)
+        case .honey:    ("Warm electric piano", 0xffbf79, 0xe28940, 0x75413a)
+        case .viola:    ("A short bow stroke", 0xf3a5a5, 0x9c6ca2, 0x7c3c43)
+        case .vesper:   ("A low, soft bell", 0xffcca5, 0xb87db6, 0x784875)
+        case .aurora:   ("Airy layered voices", 0x94ecc4, 0x9786f7, 0x486aad)
+        case .parallax: ("Two crossing tones", 0xa9bdff, 0x7f9ee7, 0xb068b5)
+        case .prism:    ("A bright, rolled chord", 0xeab3fa, 0xf8d371, 0x79a1d8)
+        case .arc:      ("A quick pitch sweep", 0xe1b0ff, 0x7fcace, 0x8654c7)
+        case .daybreak: ("A low note opening into harmony", 0xffb499, 0xf4d881, 0x9259a6)
+        case .glass:    ("A pair of clear notes", 0xd2f2ff, 0xa7cbe7, 0x6385b0)
+        case .ceramic:  ("A soft tap and a short ring", 0xf8ead5, 0xd5c7b3, 0x968575)
+        }
+    }
+}
+
+private struct SoundSettings: View {
+    @ObservedObject var app: Controller
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.controlActiveState) private var activity
+    @State private var previewCue: Cue?
+    @State private var previewTask: Task<Void, Never>?
+    @State private var playingPair = false
+    private var theme: OVKTheme { OVKTheme(scheme: scheme) }
+    private var sound: SoundOptions { app.settings.sound }
+    private var current: SoundProfile { sound.profile }
+    private var audible: Bool { app.idle && sound.enabled && sound.volume > 0 }
+
+    private func clearPreview() {
+        previewTask?.cancel()
+        previewTask = nil
+        playingPair = false
+        previewCue = nil
+    }
+
+    private func listen(_ cue: Cue, pair: Bool = false) {
+        clearPreview()
+        guard audible else { return }
+        previewCue = cue
+        app.play(cue)
+        playingPair = pair
+        let original = current
+        previewTask = Task { @MainActor in
+            do {
+                if pair {
+                    try await Task.sleep(for: .milliseconds(780))
+                    guard audible, current == original else { clearPreview(); return }
+                    previewCue = .up
+                    app.play(.up)
+                }
+                try await Task.sleep(for: .milliseconds(400))
+                playingPair = false
+                previewCue = nil
+            } catch { return }
+        }
+    }
+
+    private func select(_ pack: SoundProfile) {
+        if pack != current { app.update(\.sound.profile, pack) }
+        if current == pack { listen(.down) }
+    }
+
+    private func swatch(_ pack: SoundProfile, size: CGFloat) -> some View {
+        let a = pack.appearance
+        return Circle()
+            .fill(RadialGradient(colors: [OVKTheme.rgb(a.light), OVKTheme.rgb(a.mid), OVKTheme.rgb(a.dark)],
+                                 center: UnitPoint(x: 0.27, y: 0.22), startRadius: 0, endRadius: size * 0.81))
+            .overlay(Circle().strokeBorder(.white.opacity(0.24)))
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+
+    private func tile(_ pack: SoundProfile) -> some View {
+        let selected = current == pack
+        let border = RoundedRectangle(cornerRadius: OVKTheme.rowRadius, style: .continuous)
+        return Button { select(pack) } label: {
+            HStack(spacing: 7) {
+                swatch(pack, size: 17)
+                Text(pack.rawValue).fontWeight(selected ? .semibold : .regular).lineLimit(1)
+                Spacer(minLength: 0)
+                if selected {
+                    Image(systemName: "checkmark").font(.caption.bold()).foregroundStyle(theme.accent)
+                }
+            }
+            .padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 34)
+            .background(selected ? theme.selected : theme.control.opacity(0.65), in: border)
+            .overlay(border.strokeBorder(selected ? theme.accent : .clear))
+            .contentShape(border)
+        }
+        .buttonStyle(.plain)
+        .help(pack.appearance.detail)
+        .accessibilityLabel(pack.rawValue + (pack == .standard ? ", default" : ""))
+        .accessibilityValue(pack.appearance.detail)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var classics: some View {
+        Menu {
+            ForEach(SoundProfile.allCases.filter(\.classic), id: \.self) { pack in
+                Button { select(pack) } label: {
+                    if pack == current { Label(pack.rawValue, systemImage: "checkmark") }
+                    else { Text(pack.rawValue) }
+                }
+            }
+        } label: {
+            Label(current.classic ? current.rawValue : "Classics",
+                  systemImage: current.classic ? "checkmark" : "ellipsis.circle")
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.visible)
+        .padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 34)
+        .background(current.classic ? theme.selected : theme.control.opacity(0.65),
+                    in: RoundedRectangle(cornerRadius: OVKTheme.rowRadius))
+        .overlay(RoundedRectangle(cornerRadius: OVKTheme.rowRadius)
+            .strokeBorder(current.classic ? theme.accent : .clear))
+        .accessibilityLabel("Classic sounds").accessibilityValue(current.classic ? current.rawValue : "")
+    }
+
+    private var library: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 11) {
+                swatch(current, size: 36)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 7) {
+                        Text(current.rawValue).font(.title3.weight(.semibold))
+                        if current == .standard {
+                            Text("Default").font(.caption.weight(.medium)).foregroundStyle(theme.accent)
+                                .padding(.horizontal, 6).padding(.vertical, 2).background(theme.selected, in: Capsule())
+                        }
+                    }
+                    Text(current.appearance.detail).font(.callout).foregroundStyle(theme.secondary)
+                }
+                Spacer()
+                Button { listen(.down, pair: true) } label: {
+                    Label("Start + stop", systemImage: playingPair ? "waveform" : "play.fill")
+                }.controlSize(.large).disabled(!audible)
+                    .accessibilityLabel("Preview Start and Stop")
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: 4), spacing: 7) {
+                ForEach(SoundProfile.allCases.filter { !$0.classic }, id: \.self) { tile($0) }
+                classics
+            }
+        }.card()
+    }
+
+    private var controls: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 12) {
+                Toggle("Play sounds", isOn: app.binding(\.sound.enabled)).toggleStyle(.switch)
+                Spacer(minLength: 16)
+                Image(systemName: audible ? "speaker.wave.2" : "speaker.slash").foregroundStyle(theme.secondary)
+                Slider(value: app.binding(\.sound.volume), in: 0...1, onEditingChanged: { active in
+                    if active { clearPreview() } else { listen(.down) }
+                }).accessibilityLabel("Sound volume").frame(maxWidth: 210).disabled(!sound.enabled)
+                Text("\(Int((sound.volume * 100).rounded()))%").monospacedDigit().frame(width: 40, alignment: .trailing)
+            }
+            Divider()
+            HStack(spacing: 6) {
+                ForEach(Cue.allCases, id: \.self) { cue in
+                    Button { listen(cue) } label: {
+                        VStack(spacing: 6) {
+                            Image(systemName: previewCue == cue ? "waveform" : cue.symbol).frame(height: 16)
+                                .foregroundStyle(theme.accent)
+                            Text(cue.rawValue).font(.callout).lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 52)
+                        .background(previewCue == cue ? theme.selected : theme.control.opacity(0.55),
+                                    in: RoundedRectangle(cornerRadius: OVKTheme.rowRadius))
+                        .contentShape(Rectangle())
+                    }.buttonStyle(.plain).help("Preview " + cue.rawValue).accessibilityLabel("Preview " + cue.rawValue)
+                }
+            }.disabled(!audible)
+            Toggle("Play a sound for longer waits", isOn: app.binding(\.sound.processing))
+                .frame(maxWidth: .infinity, alignment: .leading).disabled(!sound.enabled)
+        }.card()
+    }
+
+    var body: some View {
+        VStack(spacing: 14) {
+            library
+            controls
+        }
+        .onChange(of: app.idle) { _, idle in if !idle { clearPreview() } }
+        .onChange(of: activity) { _, state in if state == .inactive { clearPreview() } }
+        .onChange(of: sound.enabled) { _, _ in clearPreview() }
+        .onDisappear { clearPreview() }
+    }
+}
+
 struct MainView: View {
     @ObservedObject var app: Controller
     @Environment(\.colorScheme) private var scheme
@@ -64,8 +257,6 @@ struct MainView: View {
     @State private var recordingKey = false
     @State private var choosingModel = false
     @State private var pendingModel: String?
-    @State private var previewCue: Cue?
-    @State private var cueReset: Task<Void, Never>?
     private var hasAccess: Bool { app.insertionAllowed }
     private var needsInsertion: Bool { !hasAccess && app.settings.output.inserts }
     private var theme: OVKTheme { OVKTheme(scheme: scheme) }
@@ -1240,45 +1431,7 @@ struct MainView: View {
                 if !hasAccess && (app.settings.output.inserts || app.settings.output == .secondary) { insertAccess }
             }.card()
         case .sound:
-            VStack(alignment: .leading, spacing: 14) {
-                Toggle("Play dictation sounds", isOn: app.binding(\.sound.enabled)).toggleStyle(.switch)
-                Picker("Sound", selection: app.binding(\.sound.profile)) {
-                    ForEach(SoundProfile.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented)
-                    .onChange(of: app.settings.sound.profile) { _, _ in
-                        if app.idle { app.play(.down) }
-                    }
-                HStack(spacing: 12) {
-                    Image(systemName: "speaker")
-                    Slider(value: app.binding(\.sound.volume), in: 0...1, onEditingChanged: { active in
-                        if !active { app.play(.down) }
-                    }).accessibilityLabel("Sound volume")
-                    Text("\(Int((app.settings.sound.volume * 100).rounded()))%").monospacedDigit().frame(width: 42)
-                }.disabled(!app.settings.sound.enabled)
-                Toggle("Play a sound for longer waits", isOn: app.binding(\.sound.processing))
-                    .disabled(!app.settings.sound.enabled)
-            }.card()
-            Text("Preview a sound").font(.headline)
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 9) {
-                ForEach(Cue.allCases, id: \.self) { cue in
-                    Button {
-                        cueReset?.cancel()
-                        previewCue = cue
-                        app.play(cue)
-                        cueReset = Task {
-                            do { try await Task.sleep(for: .milliseconds(440)) } catch { return }
-                            previewCue = nil
-                        }
-                    } label: {
-                        HStack {
-                            Image(systemName: cue.symbol).foregroundStyle(accent).frame(width: 20)
-                            Text(cue.rawValue)
-                            Spacer()
-                            Image(systemName: previewCue == cue ? "waveform" : "play.fill").font(.caption).foregroundStyle(previewCue == cue ? accent : theme.secondary)
-                        }.card(12)
-                    }.buttonStyle(.plain).help("Preview " + cue.rawValue).accessibilityLabel("Preview " + cue.rawValue)
-                }
-            }.disabled(!app.settings.sound.enabled || app.settings.sound.volume == 0)
+            SoundSettings(app: app)
         case .recording:
             VStack(alignment: .leading, spacing: 12) {
                 ZStack {

@@ -7,7 +7,7 @@ struct OVKTheme {
     private func pair(_ darkValue: UInt32, _ lightValue: UInt32) -> Color {
         Self.rgb(dark ? darkValue : lightValue)
     }
-    private static func rgb(_ value: UInt32) -> Color {
+    static func rgb(_ value: UInt32) -> Color {
         Color(.sRGB, red: Double(value >> 16) / 255,
               green: Double((value >> 8) & 255) / 255,
               blue: Double(value & 255) / 255, opacity: 1)

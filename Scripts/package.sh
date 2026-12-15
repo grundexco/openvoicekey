@@ -38,10 +38,8 @@ cmp LICENSE "$unpacked/Contents/Resources/LICENSE"
 cmp .build/whisper-LICENSE.txt "$unpacked/Contents/Resources/whisper-LICENSE.txt"
 cmp Resources/models.json "$unpacked/Contents/Resources/models.json"
 cmp Resources/OpenVoiceKey.icns "$unpacked/Contents/Resources/OpenVoiceKey.icns"
-[[ "$(find "$unpacked/Contents/Resources/Sounds" -type f -name '*.wav' | wc -l)" -eq 12 ]]
-for asset in Resources/Sounds/{Glass-,Ceramic-}{Start,Stop,Processing,Done,Error,Cancel}.wav; do
-  cmp "$asset" "$unpacked/Contents/$asset"
-done
+source Scripts/sounds.sh
+verify_sounds "$unpacked/Contents"
 ln .build/smoke/Models/ggml-base.en.bin "$testdir/.build/smoke/Models/"
 /usr/bin/say -o "$testdir/.build/smoke/sample.wav" --file-format=WAVE --data-format=LEI16@16000 'The blue bird is sitting by the window.'
 # A Launch Services registration for this temporary copy can redirect a

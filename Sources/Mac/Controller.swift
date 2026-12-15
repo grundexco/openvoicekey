@@ -348,6 +348,7 @@ enum BadgeMessage: Equatable {
             } else if self.page != .setup || self.practice.active { self.toggle(fromShortcut: true) }
         }
         if !testing {
+            feedback.prepare(saved.sound.profile)
             hasCloudKey = Secrets.hasKey(saved.provider)
             if saved.shortcutEnabled { applyShortcut() }
             refreshAccess()
@@ -358,6 +359,9 @@ enum BadgeMessage: Equatable {
             } else if resume || CommandLine.arguments.contains("--shortcut-setup") {
                 showShortcutGuide()
                 requestedListening = resume
+            } else if CommandLine.arguments.contains("--sounds") {
+                preferences = .sound
+                page = .settings
             }
             checkIfDue()
         }
@@ -605,6 +609,10 @@ enum BadgeMessage: Equatable {
                 next.lexicon != settings.lexicon || next.provider != settings.provider || next.localID != settings.localID {
                 remember(nil)
             }
+            if next.sound != settings.sound {
+                feedback.silence()
+                feedback.prepare(next.sound.profile)
+            }
             settings = next
             shortcut.usesHold = hold && page != .shortcutGuide
             if changedRetention { prune(policyChanged: true) }
@@ -613,7 +621,6 @@ enum BadgeMessage: Equatable {
                 scope = shortcut.scope
                 error = ""
             }
-            if !settings.sound.enabled { feedback.silence() }
             if checkNow && !testing { refresh() }
         } catch {
             if register { applyShortcut() }

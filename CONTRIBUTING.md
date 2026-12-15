@@ -56,7 +56,8 @@ API keys, private dictations or screenshots of unrelated work in reports.
     the Dock remains available. The automated menu fixture cannot establish
     visibility on the user’s desktop. Check that all four icon choices
     update the same item and survive a relaunch.
-14. Preview all six sounds in Felt, Glass and Ceramic. Test mute, volume and a cancelled take. A fast result
+14. Preview all six cues in Luma, the other ten new packs and both Classics.
+    Switch packs midway through Start + stop, then leave Sounds during a preview. Test mute, volume and a cancelled take. A fast result
     skips processing. A slower result plays one processing cue. Check that
     speaker playback does not create a spurious transcript on a silent take.
 
