@@ -37,7 +37,7 @@ API keys, private dictations or screenshots of unrelated work in reports.
    phrases only. Verify an invalid key shows an error without a second provider.
 8. Try a modifier tap, then use that modifier while typing. Only a tap should
    trigger recording. Test Cancel in the shortcut recorder and a reserved chord.
-9. Preview each indicator style. Select Custom, drag the timer, relaunch, switch displays and
+9. Preview each indicator position. Select Custom, drag the preview, relaunch, switch displays and
    confirm the indicator is reachable. The preview must never start capture.
 10. In a disposable test profile, verify all five outputs, including the second
     clipboard menu actions, clipboard independence and expiration.

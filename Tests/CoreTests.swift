@@ -93,7 +93,7 @@ import Foundation
             var badge = IndicatorOptions()
             badge.position = anchor
             precondition(!badge.canDrag(preview: false))
-            precondition(badge.canDrag(preview: true) == (anchor == .custom))
+            precondition(badge.canDrag(preview: true) == (anchor != .notch && anchor != .bottom))
         }
         indicatorSeams()
         let point = IndicatorOptions().origin(size: CGSize(width: 256, height: 50),
@@ -166,7 +166,7 @@ import Foundation
                     let flat = layout(nil, message)
                     precondition(flat.overlap == 0 && flat.frame.maxY <= 1291)
                     precondition(flat.controls.height == badge.controls.height)
-                    if position != .notch { precondition(flat.controls.height == 46) }
+                    precondition(flat.controls.height == (message ? 38 : 34))
                 }
             }
         }
@@ -175,8 +175,8 @@ import Foundation
             options.x = x
             options.y = y
             let floating = layout(nil)
-            precondition(floating.controls == CGSize(width: 250, height: 46))
-            precondition(layout(nil, true).controls == CGSize(width: 250, height: 46))
+            precondition(floating.controls == CGSize(width: 220, height: 34))
+            precondition(layout(nil, true).controls == CGSize(width: 220, height: 38))
             precondition(visible.contains(floating.frame))
             precondition(floating.frame.origin == floating.frame.integral.origin)
         }
@@ -184,20 +184,56 @@ import Foundation
         for alignment in [NotchAlignment.left, .right] {
             options.alignment = alignment
             let side = layout(housing)
-            precondition(side.overlap == housing.height && side.frame.maxY == housing.maxY)
-            precondition(side.frame.midX == housing.midX && side.controls == CGSize(width: 276, height: 34))
+            precondition(side.hasSides && side.overlap == 0 && side.closedSize == housing.size)
+            precondition(side.frame.midX == housing.midX && side.controls == CGSize(width: 392, height: 38))
             precondition(side.frame.minX + side.extensionWidth == housing.minX)
             precondition(side.frame.maxX - side.extensionWidth == housing.maxX)
-            precondition(options.notchLayout == .spread)
+            precondition(options.placement == .sides)
             let note = layout(housing, true)
-            precondition(note.frame.width == 276 && note.controls.height == 38)
+            precondition(note.frame == housing.insetBy(dx: -108, dy: 0) && note.closedSize == housing.size)
             let narrow = options.layout(visible: CGRect(x: 910, y: 0, width: 236, height: 1291),
                                         safeTop: 1291, camera: housing, message: false)
             precondition(narrow.extensionWidth == 0 && narrow.frame.width == housing.width)
             let saved = try! JSONEncoder().encode(options)
             precondition((try! JSONDecoder().decode(IndicatorOptions.self, from: saved)).alignment == alignment)
         }
-        options.alignment = .center
+        for height: CGFloat in [18, 29, 30, 32, 37.5, 38, 45, 54, 60] {
+            for width: CGFloat in [168, 185.5, 220, 300, 320] {
+                let camera = CGRect(x: -770 - width / 2, y: 763, width: width, height: height)
+                for message in [false, true] {
+                    let result = options.layout(visible: CGRect(x: -1500, y: -50, width: 1400, height: 812),
+                                                safeTop: 763, camera: camera, message: message)
+                    precondition(result.hasSides == (30...54).contains(height))
+                    if result.hasSides {
+                        precondition(result.frame.minY == camera.minY && result.frame.maxY == camera.maxY)
+                        precondition(result.closedSize == camera.size && result.frame.midX == camera.midX)
+                        precondition(result.frame.insetBy(dx: result.extensionWidth, dy: 0) == camera)
+                    } else {
+                        precondition(result.extensionWidth == 0 && result.frame.minY < camera.minY)
+                    }
+                }
+            }
+        }
+        precondition(!layout(nil).hasSides && layout(nil).frame.maxY == 1291)
+        precondition(IndicatorPlacement.allCases == [.drop, .sides, .bottom, .custom])
+        for legacy in [BadgePosition.topLeft, .top, .topRight, .bottomLeft, .bottomRight] {
+            options.position = legacy
+            precondition(options.placement == .custom && options.canDrag(preview: true))
+            let original = layout(housing)
+            options.placement = .custom
+            precondition(options.position == legacy && layout(housing) == original)
+        }
+        options.place(CGRect(x: 200, y: 350, width: 220, height: 34), in: visible, display: 55)
+        for choice in IndicatorPlacement.allCases {
+            options.placement = choice
+            let saved = try! JSONEncoder().encode(options)
+            let restored = try! JSONDecoder().decode(IndicatorOptions.self, from: saved)
+            precondition(restored.placement == choice && restored == options)
+            precondition(restored.canDrag(preview: true) == (choice == .custom))
+            precondition(!restored.canDrag(preview: false))
+        }
+        precondition(layout(housing).frame.origin == CGPoint(x: 200, y: 350) && options.displayID == 55)
+        options.placement = .drop
         let external = CGRect(x: -1640, y: -340, width: 1600, height: 1190)
         let scaled = CGRect(x: -932.5, y: 851, width: 185, height: 32)
         let second = options.layout(visible: external, safeTop: 851, camera: scaled, message: false)
@@ -207,7 +243,7 @@ import Foundation
                         CGRect(x: 910, y: 0, width: 220, height: 38)] {
             precondition(layout(invalid).overlap == 0)
         }
-        print("PASS · one waveform, symmetric extension, narrow fallback, camera coverage and flat displays")
+        print("PASS · four placements, horizontal camera-only extension, 90 screen fixtures, fallback, saved anchors and rollback")
     }
 
     static func guidedSetup() throws {

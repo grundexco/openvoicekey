@@ -38,17 +38,24 @@ enum NotchAlignment: String, CaseIterable, Codable {
     case left = "Left", center = "Center", right = "Right"
 }
 
-enum NotchLayout: String, CaseIterable {
-    case drop = "Drop down", spread = "Extend both sides"
+// All public placement choices live here. BadgePosition and the saved
+// alignment remain the on-disk format so earlier builds can read them.
+enum IndicatorPlacement: String, CaseIterable {
+    case drop = "Drop down", sides = "Both sides", bottom = "Bottom", custom = "Custom"
 }
 
 struct IndicatorLayout: Equatable {
     let frame: CGRect
-    // This part of the panel paints only the footprint of the camera housing.
-    // All content, including click targets, stays in the row below it.
+    // The drop-down reserves the top strip behind the camera. In side mode
+    // the housing occupies the horizontal gap between the two control areas.
     let overlap: CGFloat
     var extensionWidth: CGFloat = 0
+    var hasSides: Bool { extensionWidth > 0 }
     var controls: CGSize { CGSize(width: frame.width, height: frame.height - overlap) }
+    var closedSize: CGSize {
+        CGSize(width: frame.width - 2 * extensionWidth, height: hasSides ? frame.height : overlap)
+    }
+    var radius: CGFloat { min(18, controls.height / 2) }
 }
 
 enum MenuIcon: String, CaseIterable, Codable {
@@ -67,14 +74,28 @@ struct IndicatorOptions: Codable, Equatable {
         get { savedAlignment ?? .center }
         set { savedAlignment = newValue == .center ? nil : newValue }
     }
-    func canDrag(preview: Bool) -> Bool { preview && position == .custom }
-    // Preserve the old style and side keys for rollback. Both legacy side
-    // choices now open one continuous panel, never separate floating tabs.
     var style = BadgeStyle.waveform
-    var notchLayout: NotchLayout {
-        get { alignment == .center ? .drop : .spread }
-        set { alignment = newValue == .drop ? .center : .right }
+    var placement: IndicatorPlacement {
+        get {
+            switch position {
+            case .notch: return alignment == .center ? .drop : .sides
+            case .bottom: return .bottom
+            // Preserve old corner and top anchors until the user moves them.
+            default: return .custom
+            }
+        }
+        set {
+            guard newValue != placement else { return }
+            switch newValue {
+            case .drop, .sides:
+                position = .notch
+                alignment = newValue == .drop ? .center : .right
+            case .bottom: position = .bottom
+            case .custom: position = .custom
+            }
+        }
     }
+    func canDrag(preview: Bool) -> Bool { preview && placement == .custom }
     private var savedIcon: MenuIcon?
     var menuIcon: MenuIcon {
         get { savedIcon ?? .waveform }
@@ -86,8 +107,9 @@ struct IndicatorOptions: Codable, Equatable {
 
     func layout(visible: CGRect, safeTop: CGFloat, camera: CGRect?, screenCenter: CGFloat? = nil,
                 message: Bool) -> IndicatorLayout {
+        let height: CGFloat = message ? 38 : 34
         guard position == .notch else {
-            let size = CGSize(width: 250, height: 46)
+            let size = CGSize(width: 220, height: height)
             let point = origin(size: size, visible: visible, safeTop: safeTop)
             // Align the origin only. Rounding the entire rectangle outwards
             // grows a custom indicator by a point at fractional positions.
@@ -95,26 +117,29 @@ struct IndicatorOptions: Codable, Equatable {
                                   y: max(visible.minY, min(visible.maxY - size.height, point.y.rounded())))
             return IndicatorLayout(frame: CGRect(origin: aligned, size: size), overlap: 0)
         }
-        // Never paint into either of the menu regions. With incomplete screen
-        // geometry (or on a flat display) stay entirely below the menu bar.
+        // Only trustworthy geometry may put controls in the menu bar.
+        // A flat screen or a strip too short for Stop uses the drop-down.
         let housing = camera.flatMap { rect -> CGRect? in
             guard rect.minY == safeTop, (168...320).contains(rect.width),
                   rect.height > 0, rect.height <= 80 else { return nil }
             return rect
         }
         let center = housing?.midX ?? screenCenter ?? visible.midX
-        // One recording height with seven points around the Stop circle.
-        let height: CGFloat = message ? 38 : 34
         let width = housing?.width ?? 220
-        let margin = min(center - visible.minX, visible.maxX - center) - width / 2
-        let wing: CGFloat = notchLayout == .spread && margin >= 28 ? 28 : 0
-        let size = CGSize(width: width + 2 * wing, height: height)
+        let wing: CGFloat = message ? 108 : 86
+        if placement == .sides, let camera = housing, (30...54).contains(camera.height),
+           camera.minX - wing >= visible.minX, camera.maxX + wing <= visible.maxX {
+            // No panel pixels below the camera, even during animation.
+            return IndicatorLayout(frame: camera.insetBy(dx: -wing, dy: 0),
+                                   overlap: 0, extensionWidth: wing)
+        }
+        let size = CGSize(width: width, height: height)
         let point = origin(size: size, visible: visible, safeTop: safeTop, notchCenter: center)
         let overlap = housing?.height ?? 0
         // Avoid CGRect.integral here. Rounding outwards can expose a one-pixel
         // ledge on each side of a half-point cutout on a Retina display.
         let frame = CGRect(origin: point, size: CGSize(width: size.width, height: height + overlap))
-        return IndicatorLayout(frame: frame, overlap: overlap, extensionWidth: wing)
+        return IndicatorLayout(frame: frame, overlap: overlap)
     }
 
     func origin(size: CGSize, visible: CGRect, safeTop: CGFloat, notchCenter: CGFloat? = nil) -> CGPoint {

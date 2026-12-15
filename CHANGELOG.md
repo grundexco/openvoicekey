@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.0 · Build 23 · Unreleased Mac rehearsal
+
+- Expand Both sides horizontally in the camera row. Keep Drop down as the default.
+- Use one position selector and a working preview of the recording controls.
+- Match the floating indicators to the notch design. Preserve existing top and corner placements under Custom.
+
 ## 0.14.0 · Build 22 · Unreleased Mac rehearsal
 
 - Make Luma the default for new profiles, unset preferences and retired Felt selections.

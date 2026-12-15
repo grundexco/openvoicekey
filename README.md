@@ -16,7 +16,7 @@ offline with Whisper or bring your own OpenAI or Google API key.
 ## Get started
 
 The Mac preview requires macOS 14 or later on Apple silicon.
-The download above is 0.4.0. This checkout is 0.14.0 (build 22), a local rehearsal for 1.0. See [known limitations and recovery](docs/RELEASE.md).
+The download above is 0.4.0. This checkout is 0.15.0 (build 23), a local rehearsal for 1.0. See [known limitations and recovery](docs/RELEASE.md).
 The ZIP is ad hoc signed and has no Apple notarization. macOS may prevent a
 downloaded build from opening. You can also build it locally with the steps below.
 
@@ -82,7 +82,7 @@ choose **Menu bar** to hide the Dock icon when the status item is visible,
 you finish the current take or download. The red button and **⌘W** use
 this choice. **⌘Q** always quits.
 
-If the icon is missing, check **Settings → Indicator → Restore icon**. On macOS 26,
+If macOS hides the icon, try **Settings → Indicator → Restore icon**. On macOS 26,
 check **System Settings → Menu Bar → Allow in the Menu Bar** for OpenVoiceKey.
 If the app has no entry, quit and reopen from Finder. When the menu item
 has no visible slot, OpenVoiceKey keeps its Dock icon available.
@@ -157,21 +157,24 @@ right Option are distinct. Caps Lock and Globe may still trigger system actions.
 
 ### Indicator and output
 
-**Settings → Indicator** defaults to a black panel that extends from the camera
-housing while you speak. The timer and live waveform stay visible together. The red button stops recording and transcribes the take. Press
-Esc twice or choose **Cancel dictation** from the menu bar to discard it.
-Choose **Show preview** to try the animation with the microphone off.
-Under **Below the notch**, choose **Drop down** or **Extend both sides**.
-Both keep a single 34-point recording row. The second layout widens just
-below the menu bar, leaving menu items visible. Saved Left and Right layouts
-use this joined shape. If the sides don’t fit, the panel drops straight down.
-On displays without a camera cutout, the panel opens from the menu bar.
+Choose a position in **Settings → Indicator**. The preview uses generated
+levels with the microphone off. **Show on screen** lets you try the real panel.
+
+- **Drop down** is the default. The timer, waveform and Stop appear below the camera.
+- **Both sides** opens across the camera row. The timer sits on the left and
+  the waveform and Stop sit on the right. This can temporarily cover nearby
+  menu items. Displays without enough room or a cutout use Drop down.
+- **Bottom** centers the same black indicator above the Dock.
+- **Custom** lets you drag the preview in Settings or on screen. Your previous
+  corner or top placement stays put until you move it.
+
+The red button stops recording and transcribes the take. Press Esc twice or
+choose **Cancel dictation** in the menu bar to discard it. The indicator
+stays fixed during dictation and respects Reduce Motion.
+
+![Choose a recording indicator position](docs/indicator.png)
 
 ![Notch recording indicator during a simulated take](docs/notch.png)
-
-Floating indicators use Liquid Glass on macOS 26. To reposition
-one, choose **Custom** and drag it during preview. The indicator stays
-fixed during recording and respects Reduce Motion and Reduce Transparency.
 
 | After dictation | Result |
 | --- | --- |

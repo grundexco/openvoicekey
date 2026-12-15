@@ -362,6 +362,9 @@ enum BadgeMessage: Equatable {
             } else if CommandLine.arguments.contains("--sounds") {
                 preferences = .sound
                 page = .settings
+            } else if CommandLine.arguments.contains("--indicator") {
+                preferences = .recording
+                page = .settings
             }
             checkIfDue()
         }
@@ -681,6 +684,15 @@ enum BadgeMessage: Equatable {
             next.useCustomShortcut = true
         }
         save(next)
+    }
+
+    func choosePlacement(_ choice: IndicatorPlacement) {
+        guard idle else { return }
+        if settings.badge.placement != choice {
+            if previewing { preview(false) }
+            update(\.badge.placement, choice)
+        }
+        preview(true)
     }
 
     func preview(_ shown: Bool) {

@@ -444,18 +444,10 @@ import SwiftUI
         let customScreen = options.position == .custom ? NSScreen.screens.first { $0.identifierNumber == options.displayID } : nil
         guard let screen = customScreen ?? activeScreen ?? NSScreen.main ?? NSScreen.screens.first else { return }
         activeScreen = screen
-        let safeTop = screen.safeAreaInsets.top > 0 ? screen.frame.maxY - screen.safeAreaInsets.top : screen.visibleFrame.maxY
-        var camera: CGRect?
-        if screen.safeAreaInsets.top > 0, let left = screen.auxiliaryTopLeftArea,
-           let right = screen.auxiliaryTopRightArea, right.minX > left.maxX {
-            camera = CGRect(x: left.maxX, y: safeTop, width: right.minX - left.maxX, height: screen.safeAreaInsets.top)
-        }
-        let layout = options.layout(visible: screen.visibleFrame, safeTop: safeTop, camera: camera,
-                                    screenCenter: screen.frame.midX, message: app.badgeMessage != nil)
+        let layout = screen.indicatorLayout(options, message: app.badgeMessage != nil)
         if display.layout != layout { display.layout = layout }
-        // A gap between the two menu regions is the only place the panel can
-        // extend above the safe boundary. Do not cover any menu items.
-        let level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + (layout.overlap > 0 ? 1 : 0))
+        let aboveMenu = layout.hasSides || layout.overlap > 0
+        let level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + (aboveMenu ? 1 : 0))
         if badge.level != level { badge.level = level }
         if isSelfTest && !animateTestTake { badge.setFrame(layout.frame, display: false); return }
         motion.show(badge, at: layout, animated: options.position == .notch)
@@ -525,7 +517,7 @@ import SwiftUI
         }
         app.update(\.customShortcut, Shortcut.rightOption)
         app.update(\.useCustomShortcut, true)
-        func capture(_ name: String) async throws {
+        @discardableResult func capture(_ name: String) async throws -> NSBitmapImageRep {
             try await Task.sleep(for: .milliseconds(90))
             view.layoutSubtreeIfNeeded()
             func checkIcon(_ child: NSView) throws {
@@ -539,6 +531,7 @@ import SwiftUI
             view.cacheDisplay(in: view.bounds, to: bitmap)
             guard let png = bitmap.representation(using: .png, properties: [:]) else { throw Problem("Empty preview.") }
             try png.write(to: folder.appendingPathComponent(name + ".png"), options: .atomic)
+            return bitmap
         }
         for page in Page.allCases {
             app.testAccess(mic: page == .setup ? .notDetermined : .authorized, insertion: false)
@@ -566,6 +559,89 @@ import SwiftUI
         app.update(\.sound, originalSound)
         print("PASS · Luma on first launch and all 13 sound choices persisted in the app without starting capture")
         app.preferences = .recording
+        try await Task.sleep(for: .milliseconds(100))
+        // Locate Stop in the actual Settings illustration, separately from
+        // panel geometry. A stale or missing illustration must fail even if
+        // the controller persisted the correct choice.
+        func illustrationStop(_ image: NSBitmapImageRep) throws -> CGPoint {
+            let scale = CGFloat(image.pixelsWide) / view.bounds.width
+            let step = max(1, Int(scale))
+            var red = CGRect.null
+            for y in stride(from: 0, to: image.pixelsHigh, by: step) {
+                for x in stride(from: image.pixelsWide / 3, to: image.pixelsWide, by: step) {
+                    guard let c = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                          c.redComponent > 0.72, c.redComponent - c.greenComponent > 0.43,
+                          abs(c.blueComponent - c.greenComponent) < 0.12 else { continue }
+                    red = red.union(CGRect(x: x, y: y, width: step, height: step))
+                }
+            }
+            guard abs(red.width / scale - 20) <= 2, abs(red.height / scale - 20) <= 2 else {
+                throw Problem("Missing or duplicated Stop in the Settings diagram: \(red).")
+            }
+            return CGPoint(x: red.midX / scale, y: view.bounds.height - red.midY / scale)
+        }
+        var points = [IndicatorPlacement: CGPoint]()
+        for choice in IndicatorPlacement.allCases {
+            app.choosePlacement(choice)
+            let image = try await capture("Position-" + choice.rawValue.replacingOccurrences(of: " ", with: ""))
+            points[choice] = try illustrationStop(image)
+            guard let persisted = try app.store.load(Settings.self, "settings.json"),
+                  persisted.badge.placement == choice, display.options.placement == choice,
+                  let screen = activeScreen, display.layout == screen.indicatorLayout(persisted.badge, message: false),
+                  badge.frame == display.layout.frame, app.idle, app.previewing else {
+                throw Problem("Position preview failed for " + choice.rawValue)
+            }
+            if choice == .bottom || choice == .custom {
+                guard display.layout.frame.size == CGSize(width: 220, height: 34),
+                      let content = badge.contentView, let image = content.bitmapImageRepForCachingDisplay(in: content.bounds)
+                else { throw Problem("Floating badge size mismatch.") }
+                content.cacheDisplay(in: content.bounds, to: image)
+                try image.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent(choice.rawValue + "-Badge.png"))
+            }
+        }
+        guard let drop = points[.drop], let sides = points[.sides], let bottom = points[.bottom],
+              let custom = points[.custom], let screen = activeScreen, bottom.y < custom.y, custom.y < drop.y else {
+            throw Problem("The illustration did not move to the selected position.")
+        }
+        var across = IndicatorOptions()
+        across.placement = .sides
+        let sideLayout = screen.indicatorLayout(across, message: false)
+        let rise = sideLayout.hasSides ? (sideLayout.frame.height + 34) / 2 : 0
+        guard abs(sides.x - drop.x - sideLayout.extensionWidth) <= 1,
+              abs(sides.y - drop.y - rise) <= 1 else { throw Problem("Incorrect side placement in Settings.") }
+        print("PASS · Settings Stop centers in points", drop, sides, bottom, custom)
+        if CommandLine.arguments.contains("--check-window") {
+            // Only send events to this test instance's own window. The
+            // system pointer, user's profile and other apps are untouched.
+            present()
+            try await Task.sleep(for: .milliseconds(230))
+            let before = display.layout.frame
+            for (i, type) in [NSEvent.EventType.leftMouseDown, .leftMouseDragged, .leftMouseDragged, .leftMouseUp].enumerated() {
+                let d = CGFloat(min(i, 2))
+                let position = CGPoint(x: custom.x - 86 - 46 * d, y: custom.y + 8 * d)
+                guard let event = NSEvent.mouseEvent(with: type, location: position, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: i, clickCount: 1, pressure: 1) else { throw Problem("No drag event.") }
+                window.sendEvent(event)
+                try await Task.sleep(for: .milliseconds(40))
+            }
+            let moved = try illustrationStop(try await capture("Position-Moved"))
+            guard abs(moved.x - custom.x + 92) <= 1, abs(moved.y - custom.y - 16) <= 1,
+                  let stored = try app.store.load(Settings.self, "settings.json"),
+                  stored.badge == app.settings.badge, stored.badge.x < 0.5, stored.badge.y > 0.5,
+                  display.layout.frame.minX < before.minX, display.layout.frame.minY > before.minY,
+                  badge.frame == screen.indicatorLayout(stored.badge, message: false).frame else {
+                throw Problem("Dragged illustration did not update the real panel: \(custom) to \(moved).")
+            }
+            app.choosePlacement(.sides)
+            app.choosePlacement(.custom)
+            guard app.settings.badge == stored.badge else { throw Problem("Lost custom position on reselection.") }
+            print("PASS · Settings drag moved the diagram and panel together and survived save and reselection")
+            window.orderOut(nil)
+        }
+        app.preview(false)
+        app.update(\.badge.placement, IndicatorPlacement.drop)
+        print("PASS · all four position actions, live frames, saved settings and microphone-off previews")
         for icon in MenuIcon.allCases {
             app.update(\.badge.menuIcon, icon)
             guard let image = statusButton?.image, image === icon.image, image.isTemplate, image.size.width > 0 else {
@@ -595,28 +671,38 @@ import SwiftUI
                 let scale = CGFloat(bitmap.pixelsHigh) / content.bounds.height
                 let seam = Int((layout.overlap * scale).rounded())
                 let inset = Int((layout.extensionWidth * scale).rounded())
-                guard layout.controls.height == 34, layout.controls.width == layout.frame.width,
-                      display.options.notchLayout == (alignment == .center ? .drop : .spread) else {
+                let expectedHeight = layout.hasSides ? activeScreen?.safeAreaInsets.top : 34
+                guard layout.controls.height == expectedHeight, layout.controls.width == layout.frame.width,
+                      display.options.placement == (alignment == .center ? .drop : .sides) else {
                     throw Problem("Unexpected waveform layout.")
                 }
                 if let screen = activeScreen, let left = screen.auxiliaryTopLeftArea,
                    let right = screen.auxiliaryTopRightArea, (168...320).contains(right.minX - left.maxX),
                    screen.safeAreaInsets.top > 0 {
-                    guard layout.overlap == screen.safeAreaInsets.top, badge.frame.maxY == screen.frame.maxY,
+                    let enoughRoom = min(left.maxX - screen.visibleFrame.minX, screen.visibleFrame.maxX - right.minX) >= 86
+                    let sides = alignment != .center && enoughRoom && (30...54).contains(screen.safeAreaInsets.top)
+                    guard sides == layout.hasSides,
+                          layout.overlap == (sides ? 0 : screen.safeAreaInsets.top),
+                          badge.frame.minY == screen.frame.maxY - screen.safeAreaInsets.top - (sides ? 0 : 34),
+                          badge.frame.maxY == screen.frame.maxY,
                           badge.frame.minX + layout.extensionWidth == left.maxX,
                           badge.frame.maxX - layout.extensionWidth == right.minX,
                           badge.level.rawValue > NSWindow.Level.statusBar.rawValue else {
                         throw Problem("Camera seam or menu bar overlap.")
                     }
                 }
-                for y in 0..<(seam + 1) {
-                    if inset > 0 && y < seam {
-                        for x in [1, inset - 1, bitmap.pixelsWide - inset, bitmap.pixelsWide - 2] {
-                            guard let c = bitmap.colorAt(x: x, y: y), c.alphaComponent < 0.01 else {
-                                throw Problem("Spread panel covered a menu item.")
-                            }
+                // In side mode the camera rectangle must stay black and
+                // empty. Both visible areas occupy exactly the camera band.
+                if layout.hasSides {
+                    for y in 0..<bitmap.pixelsHigh {
+                        for x in (inset + 1)..<(bitmap.pixelsWide - inset - 1) {
+                            guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+                                  c.alphaComponent > 0.99, max(c.redComponent, c.greenComponent, c.blueComponent) < 0.01
+                            else { throw Problem("Indicator content hidden under the camera.") }
                         }
                     }
+                }
+                for y in 0..<(seam + 1) {
                     for x in [inset + 1, bitmap.pixelsWide / 2, bitmap.pixelsWide - inset - 2] {
                         guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
                               c.alphaComponent > 0.99, max(c.redComponent, c.greenComponent, c.blueComponent) < 0.01 else {
@@ -629,8 +715,15 @@ import SwiftUI
                 for x in 0..<bitmap.pixelsWide {
                     guard let c = bitmap.colorAt(x: x, y: mid)?.usingColorSpace(.deviceRGB) else { continue }
                     if min(c.redComponent, c.greenComponent, c.blueComponent) > 0.7 {
-                        if x < bitmap.pixelsWide / 3 { timer = true }
-                        if abs(x - bitmap.pixelsWide / 2) < bitmap.pixelsWide / 5 { levels = true }
+                        if layout.hasSides {
+                            if x < inset { timer = true }
+                            if x >= bitmap.pixelsWide - inset && x < bitmap.pixelsWide - Int(36 * scale) {
+                                levels = true
+                            }
+                        } else {
+                            if x < bitmap.pixelsWide / 3 { timer = true }
+                            if abs(x - bitmap.pixelsWide / 2) < bitmap.pixelsWide / 5 { levels = true }
+                        }
                     }
                     if x > bitmap.pixelsWide * 2 / 3 && c.redComponent > 0.8 && c.greenComponent < 0.4 { stop = true }
                 }
@@ -643,9 +736,10 @@ import SwiftUI
                             return c.redComponent > 0.8 && c.greenComponent < 0.4
                         }
                     }
+                    let margin = (layout.controls.height - 20) / 2
                     guard let first = redRows.first, let last = redRows.last,
-                          abs(CGFloat(first - seam) - 7 * scale) <= 1,
-                          abs(CGFloat(bitmap.pixelsHigh - 1 - last) - 7 * scale) <= 1,
+                          abs(CGFloat(first - seam) - margin * scale) <= 1,
+                          abs(CGFloat(bitmap.pixelsHigh - 1 - last) - margin * scale) <= 1,
                           abs(CGFloat(last - first + 1) - 20 * scale) <= 1 else {
                         throw Problem("Uneven waveform stop button clearance in \(prefix)preview.")
                     }
@@ -654,10 +748,10 @@ import SwiftUI
         }
         app.update(\.badge.alignment, NotchAlignment.center)
         guard badge.collectionBehavior.contains(.stationary) else { throw Problem("Panel may slide away in Mission Control.") }
-        print("PASS · nine indicator renders, one waveform for legacy settings, opaque seam, clear menu, timer, levels and Stop")
+        print("PASS · nine indicator renders, one waveform for legacy settings, opaque seam, empty camera footprint, timer, levels and Stop")
         let moves = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if CommandLine.arguments.contains("--check-panel") {
-            app.update(\.badge.notchLayout, NotchLayout.spread)
+            app.update(\.badge.placement, IndicatorPlacement.sides)
             try await Task.sleep(for: .milliseconds(100))
             let frame = display.layout.frame
             let requested = motion.show(badge, at: display.layout, animated: true)
@@ -695,13 +789,18 @@ import SwiftUI
                       abs((widths.last ?? 0) - frame.width) < 0.5 else {
                     throw Problem("The notch did not extend symmetrically on one clock: \(widths)")
                 }
-                print("PASS · joined extension from", start, "to", frame.width, "with", changing.count, "width samples")
+                guard steps.count >= 8, steps.allSatisfy({ abs($0 - frame.height) < 0.01 }),
+                      frame.minY == activeScreen?.indicatorCamera?.minY else {
+                    throw Problem("Side reveal moved below the camera.")
+                }
+                print("PASS · horizontal only", start, "to", frame.width, "height", frame.height,
+                      "with", changing.count, "intermediate widths, zero drop")
             }
             motion.hide(badge, animated: true)
             try await Task.sleep(for: .milliseconds(320))
             guard !badge.isVisible else { throw Problem("Preview failed to retract.") }
             let moving = steps.filter { $0 > 0.05 && $0 < display.layout.controls.height }
-            guard !moves || (moving.count >= 8 && zip(moving, moving.dropFirst()).allSatisfy({ $0 <= $1 + 0.5 })) else {
+            guard !moves || wing > 0 || (moving.count >= 8 && zip(moving, moving.dropFirst()).allSatisfy({ $0 <= $1 + 0.5 })) else {
                 throw Problem("Unexpected preview positions: " + String(describing: steps))
             }
             print("PASS · nonactivating preview, intermediate samples", moving.count, "top", frame.maxY,
@@ -728,7 +827,7 @@ import SwiftUI
         guard app.settings.badge.position == .notch else { throw Problem("Notch preview should never move.") }
         app.update(\.badge.position, BadgePosition.custom)
         print("PASS · locked notch, offscreen reveal from above, repeated updates, reversal and retraction")
-        app.moveBadge(frame: CGRect(x: 115, y: 75, width: 180, height: 46),
+        app.moveBadge(frame: CGRect(x: 115, y: 75, width: 220, height: 34),
                       visible: CGRect(x: 0, y: 0, width: 900, height: 700), display: 123)
         guard app.settings.badge.position == .custom,
               let persisted = try app.store.load(Settings.self, "settings.json"),
@@ -737,7 +836,7 @@ import SwiftUI
         app.moveBadge(frame: restingFrame, visible: restingFrame, display: 456)
         guard app.settings.badge.displayID == 123 else { throw Problem("Moved outside Custom preview.") }
         app.update(\.badge.position, BadgePosition.notch)
-        app.update(\.badge.notchLayout, NotchLayout.drop)
+        app.update(\.badge.placement, IndicatorPlacement.drop)
         app.page = .dictate
         app.recordKey()
         let receiver = KeyReceiver()
@@ -971,7 +1070,7 @@ import SwiftUI
         app.useRightOption()
         guard app.scope == .local else { throw Problem("Fixture must use only local events.") }
         animateTestTake = CommandLine.arguments.contains("--check-panel")
-        if animateTestTake { app.update(\.badge.notchLayout, NotchLayout.drop) }
+        if animateTestTake { app.update(\.badge.placement, IndicatorPlacement.drop) }
         try await app.testRecognition(in: folder, checkTake: {
             guard self.animateTestTake else { return }
             defer { self.animateTestTake = false }

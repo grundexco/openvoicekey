@@ -1,10 +1,10 @@
 # Mac installation and recovery
 
-**Status · 0.14.0 (22) is a local rehearsal.** The public preview is older. The rehearsal is ad hoc signed. No public distribution or broad editor compatibility claim is approved.
+**Status · 0.15.0 (23) is a local rehearsal.** The public preview is older. The rehearsal is ad hoc signed. No public distribution or broad editor compatibility claim is approved.
 
 ## What changed
 
-Recording uses one waveform. Choose Drop down or Extend both sides in Settings → Indicator. Both previous side placements now use the joined expansion.
+Settings → Indicator has one choice of position. Drop down remains the default. Both sides opens in the camera row and can temporarily cover adjacent menus. It falls back to Drop down on displays without space for both controls or without a cutout. Bottom and Custom share the same waveform and Stop control. Previously saved corner and top placements appear under Custom.
 
 Luma replaces Felt and is the default when no pack was selected. Saved Glass and Ceramic choices, volume, mute and processing settings are preserved. Choose a pack or open Classics under Settings → Sounds. Start + stop previews the pair with the microphone off.
 

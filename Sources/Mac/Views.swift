@@ -245,6 +245,165 @@ private struct SoundSettings: View {
     }
 }
 
+// Use the recording view itself for the diagram. The surrounding desktop is
+// illustrated locally and the preview trace never needs a capture session.
+private struct PlacementDiagram: View {
+    @ObservedObject var app: Controller
+    @StateObject private var demo = BadgeDisplay()
+    @State private var screenRevision = 0
+    @GestureState private var drag: CGSize = .zero
+    private var options: IndicatorOptions { app.settings.badge }
+
+    private var screen: NSScreen? {
+        if options.position == .custom, let id = options.displayID,
+           let match = NSScreen.screens.first(where: { $0.identifierNumber == id }) { return match }
+        return NSScreen.main
+    }
+
+    private func diagram(size: CGSize) -> some View {
+        let camera = screen?.indicatorCamera
+        let bar = camera?.height ?? 28
+        let top = size.height - bar
+        let visible = CGRect(x: 0, y: 0, width: size.width, height: top)
+        let housing = camera.map { CGRect(x: (size.width - $0.width) / 2, y: top, width: $0.width, height: bar) }
+        let layout = options.layout(visible: visible, safeTop: top, camera: housing, message: false)
+        let frame = layout.frame
+        let canDrag = options.placement == .custom
+        let dx = max(0, visible.width - frame.width)
+        let dy = max(0, visible.height - frame.height)
+        let x = min(dx, max(0, frame.minX + drag.width))
+        let y = min(dy, max(0, frame.minY - drag.height))
+        return ZStack(alignment: .top) {
+            LinearGradient(colors: [OVKTheme.rgb(0x998475), OVKTheme.rgb(0x514D58), OVKTheme.rgb(0x262733)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+                .overlay(RadialGradient(colors: [Color.orange.opacity(0.24), .clear],
+                                        center: .bottomLeading, startRadius: 0, endRadius: size.width * 0.65))
+            HStack(spacing: 12) {
+                Image(systemName: "apple.logo")
+                Spacer()
+                Image(systemName: "wifi")
+                Image(systemName: "battery.75percent")
+            }
+            .font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.88))
+            .padding(.horizontal, 14).frame(height: bar)
+            .background(.white.opacity(0.09))
+            if let housing {
+                UnevenRoundedRectangle(bottomLeadingRadius: 14, bottomTrailingRadius: 14)
+                    .fill(.black).frame(width: housing.width, height: bar)
+            }
+            RecordingBadge(app: app, miniature: true, display: demo)
+                .frame(width: frame.width, height: frame.height)
+                .allowsHitTesting(false)
+                .contentShape(Rectangle())
+                .overlay {
+                    if canDrag {
+                        Color.clear.contentShape(Rectangle())
+                            .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .global)
+                                .updating($drag) { value, state, _ in state = value.translation }
+                                .onEnded { value in
+                                    var next = options
+                                    next.place(frame.offsetBy(dx: value.translation.width, dy: -value.translation.height),
+                                               in: visible, display: screen?.identifierNumber)
+                                    app.update(\.badge, next)
+                                })
+                            .help("Drag to place the indicator")
+                    }
+                }
+                .position(x: canDrag ? x + frame.width / 2 : frame.midX,
+                          y: size.height - (canDrag ? y + frame.height / 2 : frame.midY))
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .onChange(of: layout, initial: true) { _, value in
+            demo.preview = true
+            demo.options = options
+            demo.layout = value
+        }
+        .onChange(of: options) { _, value in demo.options = value }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Recording indicator preview")
+        .accessibilityValue(options.placement.rawValue)
+    }
+
+    var body: some View {
+        GeometryReader { proxy in diagram(size: proxy.size) }
+            .frame(height: 168)
+            .id(screenRevision)
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+                screenRevision += 1
+            }
+    }
+}
+
+private struct IndicatorSettings: View {
+    @ObservedObject var app: Controller
+    @Environment(\.colorScheme) private var scheme
+    private var theme: OVKTheme { OVKTheme(scheme: scheme) }
+    private var selected: IndicatorPlacement { app.settings.badge.placement }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Position").font(.headline)
+                Spacer()
+                Button {
+                    app.preview(!app.previewing)
+                } label: {
+                    Label(app.previewing ? "Hide preview" : "Show on screen",
+                          systemImage: app.previewing ? "eye.slash" : "eye")
+                }.buttonStyle(.plain).foregroundStyle(theme.accent)
+                    .help("Preview with the microphone off")
+            }
+            PlacementDiagram(app: app)
+            HStack(spacing: 4) {
+                ForEach(IndicatorPlacement.allCases, id: \.self) { choice in
+                    let active = selected == choice
+                    Button { app.choosePlacement(choice) } label: {
+                        HStack(spacing: 5) {
+                            if active { Image(systemName: "checkmark").font(.caption.bold()) }
+                            Text(choice.rawValue).fontWeight(active ? .semibold : .regular).lineLimit(1)
+                        }
+                        .foregroundStyle(active ? theme.accent : theme.ink)
+                        .frame(maxWidth: .infinity, minHeight: 30)
+                        .background(active ? theme.selected : .clear, in: RoundedRectangle(cornerRadius: 7))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(choice.rawValue)
+                    .accessibilityAddTraits(active ? .isSelected : [])
+                }
+            }
+            .padding(3).background(theme.canvas, in: RoundedRectangle(cornerRadius: 10))
+            if selected == .custom {
+                Label("Drag the preview to move it.", systemImage: "hand.draw")
+                    .font(.callout).foregroundStyle(theme.secondary)
+            } else if selected == .sides && NSScreen.main?.indicatorLayout(app.settings.badge, message: false).hasSides != true {
+                Text("Both sides needs a camera cutout with room on each side. This display uses Drop down.")
+                    .font(.callout).foregroundStyle(theme.secondary)
+            }
+        }.card()
+        HStack {
+            Text(app.menuIconAvailable ? "Menu bar icon" : "Menu bar icon hidden").fontWeight(.medium)
+            Spacer(minLength: 4)
+            Picker("Menu bar icon", selection: app.binding(\.badge.menuIcon)) {
+                ForEach(MenuIcon.allCases, id: \.self) { icon in
+                    Image(nsImage: icon.image).renderingMode(.template)
+                        .accessibilityLabel(icon.rawValue).help(icon.rawValue).tag(icon)
+                }
+            }.labelsHidden().pickerStyle(.segmented).frame(width: 172)
+            if !app.menuIconAvailable {
+                Button("Restore icon") { app.resetStatusItem?() }
+                if let url = URL(string: "x-apple.systempreferences:com.apple.ControlCenter-Settings.extension") {
+                    Button("Menu Bar Settings…") { NSWorkspace.shared.open(url) }
+                }
+            }
+        }.card()
+        if !app.menuIconAvailable {
+            Text("Allow OpenVoiceKey in Menu Bar settings. The Dock icon stays available.")
+                .font(.callout).foregroundStyle(theme.secondary)
+        }
+    }
+}
+
 struct MainView: View {
     @ObservedObject var app: Controller
     @Environment(\.colorScheme) private var scheme
@@ -1433,86 +1592,7 @@ struct MainView: View {
         case .sound:
             SoundSettings(app: app)
         case .recording:
-            VStack(alignment: .leading, spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12).fill(Color.secondary.opacity(0.08))
-                    RoundedRectangle(cornerRadius: 12).stroke(stroke)
-                    VStack(spacing: 12) {
-                        Button {
-                            app.update(\.badge.position, BadgePosition.notch)
-                            app.preview(true)
-                        } label: {
-                            let selected = app.settings.badge.position == .notch
-                            let spread = app.settings.badge.notchLayout == .spread
-                            ZStack(alignment: .top) {
-                                UnevenRoundedRectangle(bottomLeadingRadius: 5, bottomTrailingRadius: 5)
-                                    .fill(.black).frame(width: 68, height: selected ? 22 : 11)
-                                if selected {
-                                    let bars: [CGFloat] = [3, 6, 9, 5, 8, 4, 3]
-                                    HStack(spacing: 2) {
-                                        ForEach(bars.indices, id: \.self) { index in
-                                            Capsule().fill(OVKTheme.amber).frame(width: 2, height: bars[index])
-                                        }
-                                    }
-                                    .frame(width: spread ? 88 : 68, height: 15)
-                                    .background(.black, in: UnevenRoundedRectangle(bottomLeadingRadius: 5, bottomTrailingRadius: 5))
-                                    .offset(y: 10)
-                                }
-                            }.frame(width: 208, height: 26, alignment: .top).contentShape(Rectangle())
-                        }.buttonStyle(.plain).help("Below the notch").accessibilityLabel("Below the notch")
-                            .accessibilityAddTraits(app.settings.badge.position == .notch ? .isSelected : [])
-
-                        ForEach([[BadgePosition.topLeft, .top, .topRight], [.bottomLeft, .bottom, .bottomRight]], id: \.self) { row in
-                            HStack {
-                                ForEach(row, id: \.self) { position in
-                                    Button {
-                                        app.update(\.badge.position, position)
-                                        app.preview(true)
-                                    } label: {
-                                        Capsule().fill(app.settings.badge.position == position ? accent : Color.secondary.opacity(0.42))
-                                            .frame(width: 36, height: 9).frame(maxWidth: .infinity, minHeight: 22).contentShape(Rectangle())
-                                    }.buttonStyle(.plain).help(position.rawValue).accessibilityLabel(position.rawValue)
-                                }
-                            }
-                        }
-                    }.padding(.horizontal, 10).frame(maxHeight: .infinity, alignment: .top)
-                }.frame(height: 108)
-                Picker("Position", selection: app.binding(\.badge.position)) {
-                    ForEach(BadgePosition.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                if app.settings.badge.position == .notch {
-                    Picker("Notch layout", selection: app.binding(\.badge.notchLayout)) {
-                        ForEach(NotchLayout.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }.pickerStyle(.segmented)
-                }
-                Divider()
-                HStack {
-                    Button(app.previewing ? "Hide preview" : "Show preview") { app.preview(!app.previewing) }
-                        .buttonStyle(.borderedProminent)
-                        .help("Preview with the microphone off")
-                    if app.settings.badge.position == .custom {
-                        Text("Drag the preview to move it.").foregroundStyle(theme.secondary)
-                    }
-                }
-            }.card()
-            HStack {
-                Text(app.menuIconAvailable ? "Menu bar icon" : "Menu bar icon hidden")
-                Picker("Menu bar icon", selection: app.binding(\.badge.menuIcon)) {
-                    ForEach(MenuIcon.allCases, id: \.self) { icon in
-                        Image(nsImage: icon.image).renderingMode(.template)
-                            .accessibilityLabel(icon.rawValue).help(icon.rawValue).tag(icon)
-                    }
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 172)
-                Spacer(minLength: 4)
-                if !app.menuIconAvailable, let url = URL(string: "x-apple.systempreferences:com.apple.ControlCenter-Settings.extension") {
-                    Button("Menu Bar Settings…") { NSWorkspace.shared.open(url) }
-                }
-                Button("Restore icon") { app.resetStatusItem?() }
-            }
-            if !app.menuIconAvailable {
-                Text("Allow OpenVoiceKey in Menu Bar settings. The Dock icon stays available.")
-                    .font(.callout).foregroundStyle(theme.secondary)
-            }
+            IndicatorSettings(app: app)
         case .privacy:
             VStack(alignment: .leading, spacing: 10) {
                 Toggle("Show dictation previews in the menu bar", isOn: app.binding(\.showMenuPreviews))
