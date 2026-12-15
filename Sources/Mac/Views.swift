@@ -318,7 +318,6 @@ private struct SideSample: View {
         .onAppear {
             demo.layout = IndicatorLayout(frame: frame, overlap: 0, extensionWidth: 86)
             demo.options.placement = .sides
-            demo.options.glass = app.settings.badge.glass
             demo.balance = choice
             demo.preview = true
         }
@@ -328,7 +327,6 @@ private struct SideSample: View {
 private struct IndicatorSettings: View {
     @ObservedObject var app: Controller
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var screenRevision = 0
     private var theme: OVKTheme { OVKTheme(scheme: scheme) }
     private var selected: IndicatorPlacement { app.settings.badge.placement }
@@ -427,21 +425,6 @@ private struct IndicatorSettings: View {
             } else if selected == .sides && screen?.indicatorLayout(app.settings.badge, message: false).hasSides != true {
                 Text("This display has no room beside the camera. It uses Drop down.")
                     .font(.callout).foregroundStyle(theme.secondary)
-            }
-            Divider()
-            HStack(spacing: 14) {
-                Text("Solid")
-                Slider(value: Binding(get: { app.settings.badge.glass }, set: { value in
-                    if !app.previewing { app.preview(true) }
-                    app.update(\.badge.glass, value)
-                }), in: 0...1)
-                    .tint(theme.accent).disabled(reduceTransparency)
-                    .accessibilityLabel("Indicator glass")
-                    .accessibilityValue("\(Int((app.settings.badge.glass * 100).rounded())) percent")
-                Text("Glass")
-            }.font(.callout.weight(.medium))
-            if reduceTransparency {
-                Text("Reduce Transparency keeps the indicator solid.").font(.callout).foregroundStyle(theme.secondary)
             }
         }.card()
         HStack {

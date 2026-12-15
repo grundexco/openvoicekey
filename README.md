@@ -177,9 +177,11 @@ levels with the microphone off. **Show on screen** lets you try the real panel.
   you drag it. Choose **Move on screen** to bring it back.
   The small map reflects the position on your display.
 
-The **Solid–Glass** slider changes the background for all four positions.
-Reduce Transparency keeps it opaque. Reduce Motion disables the start
-highlight and transitions. The red Stop button ends the recording and
+All four positions use solid black. In Both sides, the upper corners curve
+into the screen edge. A brief reflection follows the opening motion.
+Reduce Motion turns off the highlight and transitions.
+
+The red Stop button ends the recording and
 transcribes it. Press Esc twice or choose **Cancel dictation** in the menu
 bar to discard it.
 

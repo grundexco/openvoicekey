@@ -457,7 +457,7 @@ import SwiftUI
         if badge.level != level { badge.level = level }
         if isSelfTest && !animateTestTake { badge.setFrame(layout.frame, display: false); return }
         motion.show(badge, at: layout, animated: true, floating: options.position != .notch,
-                    glass: options.glass, signal: app.previewing || app.phase == .starting || app.phase == .listening)
+                    signal: app.previewing || app.phase == .starting || app.phase == .listening)
     }
 
     private func present() {
@@ -755,17 +755,23 @@ import SwiftUI
             app.preview(true)
             guard app.sideBalance == nil, display.balance == nil else { throw Problem("Preview selection escaped comparison.") }
         }
-        app.update(\.badge.glass, 0.85)
         for choice in IndicatorPlacement.allCases {
             app.choosePlacement(choice)
-            try await Task.sleep(for: .milliseconds(60))
-            guard display.options.glass == 0.85, badge.frame == display.layout.frame,
-                  try app.store.load(Settings.self, "settings.json")?.badge.glass == 0.85 else {
-                throw Problem("Glass setting lost across positions.")
+            try await Task.sleep(for: .milliseconds(80))
+            guard badge.frame == display.layout.frame, let content = badge.contentView,
+                  let pixels = content.bitmapImageRepForCachingDisplay(in: content.bounds) else {
+                throw Problem("No indicator to verify after switching positions.")
+            }
+            content.cacheDisplay(in: content.bounds, to: pixels)
+            let scale = CGFloat(pixels.pixelsWide) / content.bounds.width
+            let y = Int((display.layout.overlap + display.layout.controls.height * 0.18) * scale)
+            let x = pixels.pixelsWide / 2
+            guard let c = pixels.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+                  c.alphaComponent >= 0.99, max(c.redComponent, c.greenComponent, c.blueComponent) <= 0.01 else {
+                throw Problem("Indicator no longer solid in \(choice.rawValue).")
             }
         }
-        app.update(\.badge.glass, 0.0)
-        print("PASS · shared glass preference retained on all four panels")
+        print("PASS · opaque black backing in all four placements")
         app.preview(false)
         app.update(\.badge.placement, IndicatorPlacement.drop)
         print("PASS · all four position actions, live frames, saved settings and microphone-off previews")
@@ -883,10 +889,13 @@ import SwiftUI
             let frame = display.layout.frame
             let requested = motion.show(badge, at: display.layout, animated: true)
             var steps = [CGFloat](), widths = [CGFloat]()
+            var contours = [CGFloat](), edgeLight = [Float]()
             for index in 0..<32 {
                 try await Task.sleep(for: .milliseconds(16))
                 if let height = motion.visibleHeight { steps.append(height) }
                 if let width = motion.visibleWidth { widths.append(width) }
+                if let shape = motion.contourWidth { contours.append(shape) }
+                edgeLight.append(motion.edgeOpacity)
                 if index == 8 && moves {
                     // AppKit can commit the panel's layer tree a second time
                     // during first presentation. Re-add the in-flight mask and
@@ -920,6 +929,14 @@ import SwiftUI
                       frame.minY == activeScreen?.indicatorCamera?.minY else {
                     throw Problem("Side reveal moved below the camera.")
                 }
+                let drift = zip(contours, widths).map { abs($0 - $1) }.max() ?? .infinity
+                guard contours.count == widths.count, drift <= 1, (edgeLight.max() ?? 0) >= 0.25,
+                      (edgeLight.max() ?? 1) <= 0.43 else {
+                    throw Problem("Side mask or light lost its clock. \(widths), paths \(contours), light \(edgeLight)")
+                }
+                try await Task.sleep(for: .milliseconds(130))
+                guard motion.edgeOpacity < 0.001 else { throw Problem("The start reflection did not settle.") }
+                print("PASS · shoulder clock, drift", drift, "peak highlight", edgeLight.max() ?? 0, "settled to black")
                 print("PASS · horizontal only", start, "to", frame.width, "height", frame.height,
                       "with", changing.count, "intermediate widths, zero drop")
             }
@@ -937,7 +954,7 @@ import SwiftUI
         }
         let restingFrame = badge.frame
         motion.show(badge, at: display.layout, animated: false, present: false)
-        guard !motion.animating, motion.shown, badge.frame == restingFrame else { throw Problem("Static reveal changed placement.") }
+        guard !motion.animating, motion.shown, badge.frame == restingFrame, motion.edgeOpacity == 0 else { throw Problem("Static reveal changed placement.") }
         motion.hide(badge, animated: false)
         motion.show(badge, at: display.layout, animated: true, present: false)
         motion.show(badge, at: display.layout, animated: true, present: false)
@@ -1323,7 +1340,7 @@ import SwiftUI
                           "Models", "Cloud", "History", "Starting", "Incomplete", "Copied", "Download",
                           "Editing", "EditFailed", "Dictionary", "Prompts", "Shortcut", "General", "Typed", "Indicator", "Sounds", "Privacy",
                           "AccessIntro", "AccessGranted", "LoginSetup", "GooglePrompt", "CloudPrompt",
-                          "CustomIndicator", "SideIndicator", "GlassIndicator", "Comparison", "CustomListening", "CustomConfirmCancel", "CustomStarting",
+                          "CustomIndicator", "SideIndicator", "BottomIndicator", "Comparison", "CustomListening", "CustomConfirmCancel", "CustomStarting",
                           "CustomTranscribing", "CustomEditing", "SidesListening", "Guide", "GuideOff", "GuideWaiting", "GuideRetry", "GuideTest", "GuideSuccess", "EnableInsertion",
                           "ComboSetup", "ComboGuide", "ComboPassed", "ComboWaiting", "MicChoice", "MicMissing",
                           "SetupModel", "TypeOutput", "Hold", "Practice", "Upgrade", "KeyPass", "VoiceReady",

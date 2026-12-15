@@ -1550,11 +1550,10 @@ extension Controller {
             settings.badge.placement = .sides
             sideBalance = .low
             previewing = true
-        case "CustomIndicator", "SideIndicator", "GlassIndicator":
+        case "CustomIndicator", "SideIndicator", "BottomIndicator":
             page = .settings
             preferences = .recording
             settings.badge.placement = state == "CustomIndicator" ? .custom : state == "SideIndicator" ? .sides : .bottom
-            settings.badge.glass = 0.75
         case "LoginSetup":
             loginStatus = .notRegistered
             setupStep = .test

@@ -97,11 +97,6 @@ struct IndicatorOptions: Codable, Equatable {
     }
     // Every visible Custom surface is movable, independent of session phase.
     var canDrag: Bool { placement == .custom }
-    private var savedGlass: Double?
-    var glass: Double {
-        get { min(1, max(0, savedGlass ?? 0)) }
-        set { savedGlass = newValue.isFinite && newValue > 0 ? min(1, newValue) : nil }
-    }
     private var savedIcon: MenuIcon?
     var menuIcon: MenuIcon {
         get { savedIcon ?? .waveform }

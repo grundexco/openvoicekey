@@ -104,22 +104,43 @@ import Foundation
                 precondition(SetupStep.accessibility.next(-1, output: destination, allowed: access) == .output)
             }
         }
-        var style = IndicatorOptions()
-        precondition(style.glass == 0)
-        style.glass = -0.1
-        precondition(style.glass == 0)
-        style.glass = 2
-        precondition(style.glass == 1)
-        style.glass = .nan
-        precondition(style.glass == 0)
-        style.glass = 0.65
+        // A 0.16.0 profile may contain a translucent surface. Decode it
+        // without losing the location and omit the retired key on save.
+        var style = try JSONDecoder().decode(IndicatorOptions.self, from:
+            Data(#"{"position":"Custom","style":"Waveform","x":0.2,"y":0.7,"savedGlass":0.85}"#.utf8))
+        precondition(style.placement == .custom && style.x == 0.2 && style.y == 0.7)
+        let migratedStyle = try JSONEncoder().encode(style)
+        precondition(!String(decoding: migratedStyle, as: UTF8.self).contains("savedGlass"))
         for choice in IndicatorPlacement.allCases {
             style.placement = choice
             precondition(style.canDrag == (choice == .custom))
             let copy = try JSONDecoder().decode(IndicatorOptions.self, from: JSONEncoder().encode(style))
-            precondition(copy.glass == 0.65 && copy.placement == choice)
+            precondition(copy.placement == choice && copy.x == 0.2 && copy.y == 0.7)
         }
-        print("PASS · all destination and permission paths, shared appearance limits, persistence and Custom drag policy")
+        print("PASS · all destination and permission paths, solid indicator migration, persistence and Custom drag policy")
+        for h in [30.0, 32, 37, 38, 40, 44, 54] {
+            for w in [168.0, 220, 320, 392, 436, 536] {
+                for pull in [0.0, 0.23, 0.5, 1] {
+                    let box = CGRect(x: 0, y: 0, width: w, height: h)
+                    let path = NotchContour.path(box, topDown: true, pull: pull)
+                    let mask = NotchContour.path(box, topDown: false, pull: pull)
+                    precondition(path.boundingBoxOfPath == box && mask.boundingBoxOfPath == box)
+                    let unit = h / 38
+                    precondition(path.contains(CGPoint(x: 4 * unit, y: 0.1 * unit)))
+                    precondition(!path.contains(CGPoint(x: 4 * unit, y: h / 2)))
+                    precondition(path.contains(CGPoint(x: 10 * unit, y: h / 2)))
+                    precondition(!path.contains(CGPoint(x: 10 * unit, y: h - 0.1 * unit)))
+                    for x in stride(from: 0.31, through: 25.0, by: 1.0) {
+                        for y in stride(from: 0.13, through: h, by: 1.0) {
+                            let sample = path.contains(CGPoint(x: x, y: y))
+                            precondition(sample == mask.contains(CGPoint(x: x, y: h - y)))
+                            precondition(sample == path.contains(CGPoint(x: w - x, y: y)))
+                        }
+                    }
+                }
+            }
+        }
+        print("PASS · 168 mirrored notch contours, flush top lips and matching Quartz coordinates")
         indicatorSeams()
         let point = IndicatorOptions().origin(size: CGSize(width: 256, height: 50),
             visible: CGRect(x: 80, y: 0, width: 1976, height: 1290), safeTop: 1291, notchCenter: 1028)

@@ -4,6 +4,7 @@
 
 - Drag the Custom pill through recording, transcription and results. Keep actions clickable and pause message dismissal during a drag.
 - Use the B1 waveform for Both sides. Keep the timer next to Stop and limit the 11 bars on the left to 15 points high.
+- Curve the upper corners into the top edge of the display. Add a brief reflection as the sides open. Keep every position solid black and remove the translucency slider.
 
 ## 0.16.0 · Build 24 · Unreleased Mac rehearsal
 

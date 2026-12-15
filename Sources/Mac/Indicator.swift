@@ -183,72 +183,15 @@ enum SideBalance: String, CaseIterable {
     }
 }
 
-// Docked and floating placements share a single opaque silhouette. Only
-// the two corners that touch the top of the screen need to be square.
+// Keep the camera band solid in the panel, map and comparison samples.
 struct BadgeOutline: Shape {
     let docked: Bool
     let layout: IndicatorLayout
     func path(in rect: CGRect) -> Path {
         if !docked { return Capsule(style: .continuous).path(in: rect) }
+        if layout.hasSides { return Path(NotchContour.path(rect, topDown: true)) }
         return UnevenRoundedRectangle(bottomLeadingRadius: layout.radius, bottomTrailingRadius: layout.radius,
                                       style: .continuous).path(in: rect)
-    }
-}
-
-// The compositor blurs content behind this panel without screen capture.
-// Keep the camera footprint opaque even at the glass end of the slider.
-private struct PanelMaterial: NSViewRepresentable {
-    let docked: Bool
-    let layout: IndicatorLayout
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let effect = NSVisualEffectView()
-        effect.blendingMode = .behindWindow
-        effect.state = .active
-        effect.material = .hudWindow
-        return effect
-    }
-    final class Coordinator { var shape: IndicatorLayout?; var docked = false }
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    func updateNSView(_ view: NSVisualEffectView, context: Context) {
-        let cache = context.coordinator
-        guard cache.shape?.frame.size != layout.frame.size || cache.docked != docked else { return }
-        cache.shape = layout
-        cache.docked = docked
-        let size = layout.frame.size
-        let radius = layout.radius
-        view.maskImage = NSImage(size: size, flipped: false) { rect in
-            NSColor.white.setFill()
-            var path = rect
-            if docked { path.size.height += radius }
-            NSBezierPath(roundedRect: path, xRadius: radius, yRadius: radius).fill()
-            return true
-        }
-    }
-}
-
-private struct IndicatorSurface: View {
-    let layout: IndicatorLayout
-    let docked: Bool
-    let miniature: Bool
-    let glass: Double
-    @Environment(\.accessibilityReduceTransparency) private var solid
-    var body: some View {
-        let strength = solid ? 0 : glass
-        let shape = BadgeOutline(docked: docked, layout: layout)
-        ZStack(alignment: .top) {
-            if strength > 0 && !miniature {
-                PanelMaterial(docked: docked, layout: layout)
-            }
-            shape.fill(.black.opacity(1 - 0.76 * strength))
-            if strength > 0 {
-                shape.fill(LinearGradient(colors: [.white.opacity(0.13 * strength), .clear, .black.opacity(0.1 * strength)],
-                                          startPoint: .topLeading, endPoint: .bottomTrailing))
-                shape.stroke(.white.opacity(strength * 0.48), lineWidth: 1.4)
-                if layout.hasSides || layout.overlap > 0 {
-                    Rectangle().fill(.black).frame(width: layout.closedSize.width, height: layout.closedSize.height)
-                }
-            }
-        }.allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 
@@ -317,8 +260,7 @@ struct RecordingBadge: View {
             .padding(.horizontal, display.layout.hasSides ? 0 : 10)
             .frame(width: rect.width, height: rect.height)
             .padding(.top, display.layout.overlap)
-            .background(IndicatorSurface(layout: display.layout, docked: isNotch,
-                                          miniature: miniature, glass: display.options.glass))
+            .background(BadgeOutline(docked: isNotch, layout: display.layout).fill(.black).allowsHitTesting(false))
             .overlayPreferenceValue(BadgeActions.self) { actions in
                 if !miniature && display.options.canDrag {
                     GeometryReader { proxy in
@@ -482,7 +424,10 @@ struct RecordingBadge: View {
 // Expand a mask from the top edge of the window. The controls stay in their
 // final positions. Core Animation owns the reveal independently of meter updates.
 @MainActor final class BadgeMotion {
-    private let aperture = CALayer()
+    private let aperture = CAShapeLayer()
+    private let reflection = CAGradientLayer()
+    private let outline = CAShapeLayer()
+    private var sideways = false
     private let backing = CAShapeLayer()
     private var closedSize = CGSize.zero
     private var surface: NSView?
@@ -524,6 +469,11 @@ struct RecordingBadge: View {
 
     private func reset() {
         backing.removeFromSuperlayer()
+        reflection.removeAllAnimations()
+        reflection.removeFromSuperlayer()
+        outline.removeAllAnimations()
+        aperture.removeAnimation(forKey: "contour")
+        aperture.path = nil
         rim.removeAllAnimations()
         rim.removeFromSuperlayer()
         surface?.layer?.removeAnimation(forKey: pop)
@@ -539,12 +489,76 @@ struct RecordingBadge: View {
         aperture.contentsScale = crop.contentsScale
         aperture.position = CGPoint(x: frame.width / 2, y: frame.height)
         aperture.bounds = CGRect(origin: .zero, size: closed ? closedSize : frame.size)
+        aperture.cornerRadius = sideways ? 0 : aperture.cornerRadius
+        aperture.backgroundColor = sideways ? nil : NSColor.black.cgColor
+        aperture.fillColor = NSColor.black.cgColor
+        aperture.path = sideways ? NotchContour.path(aperture.bounds, topDown: false) : nil
         crop.mask = aperture
         backing.frame = crop.bounds
         backing.path = CGPath(rect: crop.bounds, transform: nil)
         backing.fillColor = NSColor.black.cgColor
         crop.insertSublayer(backing, at: 0)
         surface?.layer?.opacity = closed ? 0 : 1
+    }
+
+    // The side silhouette and a hairline reflection follow the same
+    // presentation clock as the aperture. Only the shoulder curvature flexes.
+    // No overshoot into neighboring menu items or downward movement.
+    private func shapeReveal(from current: CGRect, to target: CGRect,
+                             clock: CABasicAnimation, start: CFTimeInterval, entering: Bool) {
+        guard let crop = surface?.superview?.layer else { return }
+        let times: [CGFloat] = [0, 0.52, 0.86, 1]
+        let flex: [CGFloat] = entering ? [0, 1, 0.23, 0] : [0, 0.5, 0.14, 0]
+        let bounds = times.map { t in
+            CGRect(x: 0, y: 0, width: current.width + (target.width - current.width) * t, height: target.height)
+        }
+        func follow(_ layer: CAShapeLayer, paths: [CGPath]) {
+            let morph = CAKeyframeAnimation(keyPath: "path")
+            morph.values = paths
+            morph.keyTimes = times.map { NSNumber(value: Double($0)) }
+            morph.beginTime = layer.convertTime(start, from: nil)
+            morph.duration = clock.duration
+            morph.timingFunction = clock.timingFunction
+            layer.path = paths.last
+            layer.add(morph, forKey: "contour")
+        }
+        var masks = zip(bounds, flex).map { NotchContour.path($0.0, topDown: false, pull: $0.1) }
+        if let live = aperture.presentation()?.path { masks[0] = live }
+        follow(aperture, paths: masks)
+        reflection.removeAllAnimations()
+        reflection.removeFromSuperlayer()
+        guard entering else { return }
+        // The highlight lives only on the exposed sides, never across the
+        // camera or behind the panel. It fades completely once settled.
+        let cool = NSColor(srgbRed: 0.77, green: 0.89, blue: 1, alpha: 1).cgColor
+        let warm = NSColor(srgbRed: 1, green: 0.89, blue: 0.77, alpha: 1).cgColor
+        let clear = NSColor.clear.cgColor
+        let wing = Double((target.width - closedSize.width) / (2 * target.width))
+        reflection.frame = crop.bounds
+        reflection.contentsScale = crop.contentsScale
+        reflection.startPoint = CGPoint(x: 0, y: 0.5)
+        reflection.endPoint = CGPoint(x: 1, y: 0.5)
+        reflection.colors = [cool, NSColor.white.cgColor, clear, clear, NSColor.white.cgColor, warm]
+        reflection.locations = [0.0, wing * 0.23, wing, 1 - wing, 1 - wing * 0.23, 1.0].map { NSNumber(value: $0) }
+        reflection.opacity = 0
+        outline.frame = reflection.bounds
+        outline.contentsScale = crop.contentsScale
+        outline.strokeColor = NSColor.white.cgColor
+        outline.fillColor = nil
+        outline.lineWidth = 1.0
+        reflection.mask = outline
+        crop.addSublayer(reflection)
+        let edges = zip(bounds, flex).map { rect, pull in
+            let box = rect.offsetBy(dx: (target.width - rect.width) / 2, dy: 0).insetBy(dx: 0.7, dy: 0.7)
+            return NotchContour.path(box, topDown: false, pull: pull, openEdge: true)
+        }
+        follow(outline, paths: edges)
+        let light = CAKeyframeAnimation(keyPath: "opacity")
+        light.values = [0, 0.15, 0.42, 0.13, 0]
+        light.keyTimes = [0, 0.17, 0.39, 0.68, 1]
+        light.duration = clock.duration * 1.28
+        light.beginTime = reflection.convertTime(start, from: nil)
+        reflection.add(light, forKey: pulse)
     }
 
     @discardableResult private func animate(height: CGFloat, entering: Bool) -> CABasicAnimation? {
@@ -557,7 +571,7 @@ struct RecordingBadge: View {
         guard travel > 0 else { return nil }
         let remaining = max(abs(target.width - current.width), abs(target.height - current.height))
         let fraction = min(1, remaining / travel)
-        let duration = (entering ? 0.39 : 0.22) * max(0.35, sqrt(fraction))
+        let duration = (entering ? (sideways ? 0.46 : 0.39) : 0.22) * max(0.35, sqrt(fraction))
         // An implicit start time is resolved separately at each commit. A
         // first-display recommit can replay the opening from the closed mask.
         // Pin both animations to one instant in their respective layer clocks.
@@ -568,8 +582,12 @@ struct RecordingBadge: View {
         let finalBounds = CGRect(origin: .zero, size: target)
         growth.toValue = NSValue(rect: finalBounds)
         growth.duration = duration
-        growth.timingFunction = entering ? CAMediaTimingFunction(controlPoints: 0.22, 0.49, 0.22, 1) :
-            CAMediaTimingFunction(controlPoints: 0.44, 0, 0.68, 0.8)
+        if entering {
+            growth.timingFunction = sideways ? CAMediaTimingFunction(controlPoints: 0.24, 0.06, 0.15, 1)
+                                              : CAMediaTimingFunction(controlPoints: 0.22, 0.34, 0.19, 1)
+        } else {
+            growth.timingFunction = CAMediaTimingFunction(controlPoints: 0.44, 0, 0.68, 0.8)
+        }
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = alpha
         fade.toValue = entering ? 1 : 0
@@ -579,6 +597,7 @@ struct RecordingBadge: View {
         fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        if sideways { shapeReveal(from: current, to: finalBounds, clock: growth, start: start, entering: entering) }
         aperture.bounds = finalBounds
         layer.opacity = entering ? 1 : 0
         aperture.add(growth, forKey: reveal)
@@ -591,16 +610,24 @@ struct RecordingBadge: View {
     // Scale around the center without moving the NSPanel or the Stop target.
     private func floatIn(_ entering: Bool, reversing: Bool) {
         guard let layer = surface?.layer else { return }
-        let duration = entering ? 0.235 : 0.15
-        let scale: CGFloat = 0.935
-        let tx = (0.5 - layer.anchorPoint.x) * layer.bounds.width * (1 - scale)
-        let ty = (0.5 - layer.anchorPoint.y) * layer.bounds.height * (1 - scale)
-        let small = CATransform3DScale(CATransform3DMakeTranslation(tx, ty, 0), scale, scale, 1)
+        let duration = entering ? 0.31 : 0.17
+        func centered(_ x: CGFloat, _ y: CGFloat) -> CATransform3D {
+            let tx = (0.5 - layer.anchorPoint.x) * layer.bounds.width * (1 - x)
+            let ty = (0.5 - layer.anchorPoint.y) * layer.bounds.height * (1 - y)
+            return CATransform3DScale(CATransform3DMakeTranslation(tx, ty, 0), x, y, 1)
+        }
+        let small = centered(0.895, 0.95)
         let current = layer.presentation()
-        let zoom = CABasicAnimation(keyPath: "transform")
-        let closed = entering ? small : CATransform3DIdentity
-        zoom.fromValue = NSValue(caTransform3D: (reversing ? current?.transform : nil) ?? closed)
-        zoom.toValue = NSValue(caTransform3D: entering ? CATransform3DIdentity : small)
+        let zoom = CAKeyframeAnimation(keyPath: "transform")
+        let initial = (reversing ? current?.transform : nil) ?? (entering ? small : CATransform3DIdentity)
+        let finish = entering ? CATransform3DIdentity : small
+        if entering && !reversing {
+            zoom.values = [initial, centered(0.971, 0.989), centered(0.996, 0.981), finish].map { NSValue(caTransform3D: $0) }
+            zoom.keyTimes = [0, 0.55, 0.83, 1]
+            zoom.calculationMode = .cubic
+        } else {
+            zoom.values = [NSValue(caTransform3D: initial), NSValue(caTransform3D: finish)]
+        }
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = (reversing ? current?.opacity : nil) ?? (entering ? Float(0) : Float(1))
         fade.toValue = entering ? 1 : 0
@@ -610,7 +637,7 @@ struct RecordingBadge: View {
         zoom.duration = duration
         fade.duration = duration
         group.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil)
-        group.timingFunction = CAMediaTimingFunction(controlPoints: 0.20, 0.75, 0.24, 1)
+        group.timingFunction = CAMediaTimingFunction(controlPoints: 0.21, 0.48, 0.18, 1)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer.opacity = entering ? 1 : 0
@@ -622,7 +649,7 @@ struct RecordingBadge: View {
     // A single short outline follows the start cue. Meter and timer updates
     // never restart it, and Reduce Motion suppresses it completely.
     private func glow(_ layout: IndicatorLayout) {
-        guard let layer = surface?.layer else { return }
+        guard !layout.hasSides, let layer = surface?.layer else { return }
         var rect = layer.bounds.insetBy(dx: 0.8, dy: 0.8)
         if !floating { rect.size.height += layout.radius }
         let path = CGPath(roundedRect: rect, cornerWidth: layout.radius, cornerHeight: layout.radius, transform: nil)
@@ -652,6 +679,8 @@ struct RecordingBadge: View {
     var glowing: Bool { rim.animation(forKey: pulse) != nil }
 
     // Measure the active control area, including when reversing.
+    var contourWidth: CGFloat? { aperture.presentation()?.path?.boundingBoxOfPath.width }
+    var edgeOpacity: Float { reflection.presentation()?.opacity ?? 0 }
     var visibleWidth: CGFloat? { aperture.presentation()?.bounds.width }
     var visibleHeight: CGFloat? { aperture.presentation().map { $0.bounds.height - overlap } }
     var anchored: Bool {
@@ -661,7 +690,7 @@ struct RecordingBadge: View {
     var animating: Bool { aperture.animation(forKey: reveal) != nil || surface?.layer?.animation(forKey: pop) != nil }
 
     @discardableResult func show(_ panel: NSPanel, at layout: IndicatorLayout, animated: Bool, present: Bool = true,
-        floating isFloating: Bool = false, glass: Double = 0, signal: Bool = false) -> CABasicAnimation? {
+        floating isFloating: Bool = false, signal: Bool = false) -> CABasicAnimation? {
         let frame = layout.frame
         let returning = retirement != nil
         retirement?.cancel()
@@ -670,7 +699,7 @@ struct RecordingBadge: View {
         floating = isFloating
         let firstSignal = signal && !signaling
         signaling = signal
-        backing.isHidden = glass > 0 && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        sideways = layout.hasSides
         overlap = layout.overlap
         closedSize = layout.closedSize
         if moved { panel.setFrame(frame, display: false) }
