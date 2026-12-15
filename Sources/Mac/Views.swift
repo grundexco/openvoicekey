@@ -245,140 +245,203 @@ private struct SoundSettings: View {
     }
 }
 
-// Use the recording view itself for the diagram. The surrounding desktop is
-// illustrated locally and the preview trace never needs a capture session.
+// A scale drawing of the target display. Only the real panel moves.
 private struct PlacementDiagram: View {
     @ObservedObject var app: Controller
+    let screen: NSScreen
     @StateObject private var demo = BadgeDisplay()
-    @State private var screenRevision = 0
-    @GestureState private var drag: CGSize = .zero
-    private var options: IndicatorOptions { app.settings.badge }
 
-    private var screen: NSScreen? {
-        if options.position == .custom, let id = options.displayID,
-           let match = NSScreen.screens.first(where: { $0.identifierNumber == id }) { return match }
-        return NSScreen.main
-    }
-
-    private func diagram(size: CGSize) -> some View {
-        let camera = screen?.indicatorCamera
-        let bar = camera?.height ?? 28
-        let top = size.height - bar
-        let visible = CGRect(x: 0, y: 0, width: size.width, height: top)
-        let housing = camera.map { CGRect(x: (size.width - $0.width) / 2, y: top, width: $0.width, height: bar) }
-        let layout = options.layout(visible: visible, safeTop: top, camera: housing, message: false)
+    var body: some View {
+        let options = app.settings.badge
+        let layout = screen.indicatorLayout(options, message: false)
+        let rect = screen.frame
         let frame = layout.frame
-        let canDrag = options.placement == .custom
-        let dx = max(0, visible.width - frame.width)
-        let dy = max(0, visible.height - frame.height)
-        let x = min(dx, max(0, frame.minX + drag.width))
-        let y = min(dy, max(0, frame.minY - drag.height))
-        return ZStack(alignment: .top) {
-            LinearGradient(colors: [OVKTheme.rgb(0x998475), OVKTheme.rgb(0x514D58), OVKTheme.rgb(0x262733)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-                .overlay(RadialGradient(colors: [Color.orange.opacity(0.24), .clear],
-                                        center: .bottomLeading, startRadius: 0, endRadius: size.width * 0.65))
-            HStack(spacing: 12) {
-                Image(systemName: "apple.logo")
-                Spacer()
-                Image(systemName: "wifi")
-                Image(systemName: "battery.75percent")
-            }
-            .font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.88))
-            .padding(.horizontal, 14).frame(height: bar)
-            .background(.white.opacity(0.09))
-            if let housing {
-                UnevenRoundedRectangle(bottomLeadingRadius: 14, bottomTrailingRadius: 14)
-                    .fill(.black).frame(width: housing.width, height: bar)
-            }
-            RecordingBadge(app: app, miniature: true, display: demo)
-                .frame(width: frame.width, height: frame.height)
-                .allowsHitTesting(false)
-                .contentShape(Rectangle())
-                .overlay {
-                    if canDrag {
-                        Color.clear.contentShape(Rectangle())
-                            .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .global)
-                                .updating($drag) { value, state, _ in state = value.translation }
-                                .onEnded { value in
-                                    var next = options
-                                    next.place(frame.offsetBy(dx: value.translation.width, dy: -value.translation.height),
-                                               in: visible, display: screen?.identifierNumber)
-                                    app.update(\.badge, next)
-                                })
-                            .help("Drag to place the indicator")
-                    }
+        GeometryReader { proxy in
+            let ratio = min(proxy.size.width / rect.width, proxy.size.height / rect.height)
+            let bar = max(screen.safeAreaInsets.top, rect.maxY - screen.visibleFrame.maxY)
+            let x = (frame.midX - rect.minX) * ratio
+            let y = (rect.maxY - frame.midY) * ratio
+            ZStack(alignment: .top) {
+                LinearGradient(colors: [OVKTheme.rgb(0xC59977), OVKTheme.rgb(0x686182), OVKTheme.rgb(0x242538)],
+                               startPoint: .bottomLeading, endPoint: .topTrailing)
+                Circle().fill(.white.opacity(0.12)).scaleEffect(1.34).offset(x: -rect.width * ratio * 0.26, y: rect.height * ratio * 0.47)
+                Rectangle().fill(.white.opacity(0.2)).frame(height: bar * ratio)
+                if let camera = screen.indicatorCamera {
+                    UnevenRoundedRectangle(bottomLeadingRadius: 2, bottomTrailingRadius: 2)
+                        .fill(.black).frame(width: camera.width * ratio, height: camera.height * ratio)
+                        .position(x: (camera.midX - rect.minX) * ratio, y: camera.height * ratio / 2)
                 }
-                .position(x: canDrag ? x + frame.width / 2 : frame.midX,
-                          y: size.height - (canDrag ? y + frame.height / 2 : frame.midY))
+                if screen.visibleFrame.minY > rect.minY {
+                    Capsule().fill(.white.opacity(0.16))
+                        .frame(width: rect.width * ratio * 0.46, height: (screen.visibleFrame.minY - rect.minY) * ratio * 0.68)
+                        .frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, 2)
+                }
+                RecordingBadge(app: app, miniature: true, display: demo)
+                    .frame(width: frame.width, height: frame.height)
+                    .scaleEffect(ratio).position(x: x, y: y)
+            }
+            .frame(width: rect.width * ratio, height: rect.height * ratio)
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(.primary.opacity(0.14)))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .onChange(of: layout, initial: true) { _, value in
             demo.preview = true
             demo.options = options
             demo.layout = value
         }
         .onChange(of: options) { _, value in demo.options = value }
+        .allowsHitTesting(false)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Recording indicator preview")
+        .accessibilityLabel("Position on your display")
         .accessibilityValue(options.placement.rawValue)
     }
+}
 
+// A mic-off development comparison uses the same view as the desktop panel.
+// Keep the four designs in sync so changing amplitude doesn't bias a choice.
+private struct SideSample: View {
+    let app: Controller
+    let choice: SideBalance
+    @StateObject private var demo = BadgeDisplay()
     var body: some View {
-        GeometryReader { proxy in diagram(size: proxy.size) }
-            .frame(height: 168)
-            .id(screenRevision)
-            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
-                screenRevision += 1
-            }
+        let frame = CGRect(x: 0, y: 0, width: 392, height: 38)
+        ZStack(alignment: .top) {
+            LinearGradient(colors: [OVKTheme.rgb(0xACA28E), OVKTheme.rgb(0x817A72), OVKTheme.rgb(0xACA28E)],
+                           startPoint: .leading, endPoint: .trailing)
+            RecordingBadge(app: app, miniature: true, display: demo)
+                .frame(width: frame.width, height: frame.height)
+        }
+        .frame(maxWidth: .infinity).frame(height: 55)
+        .clipShape(RoundedRectangle(cornerRadius: 9))
+        .allowsHitTesting(false)
+        .onAppear {
+            demo.layout = IndicatorLayout(frame: frame, overlap: 0, extensionWidth: 86)
+            demo.options.placement = .sides
+            demo.options.glass = app.settings.badge.glass
+            demo.balance = choice
+            demo.preview = true
+        }
     }
 }
 
 private struct IndicatorSettings: View {
     @ObservedObject var app: Controller
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @State private var screenRevision = 0
     private var theme: OVKTheme { OVKTheme(scheme: scheme) }
     private var selected: IndicatorPlacement { app.settings.badge.placement }
+    private var screen: NSScreen? {
+        if app.settings.badge.position == .custom, let id = app.settings.badge.displayID,
+           let match = NSScreen.screens.first(where: { $0.identifierNumber == id }) { return match }
+        return NSScreen.main ?? NSScreen.screens.first
+    }
+
+    private var placementChoices: some View {
+        VStack(spacing: 4) {
+            ForEach(IndicatorPlacement.allCases, id: \.self) { choice in
+                let active = selected == choice
+                Button { app.choosePlacement(choice) } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: choice == .drop ? "arrow.down.to.line" :
+                            choice == .sides ? "arrow.left.and.right" : choice == .bottom ? "rectangle.bottomhalf.inset.filled" : "arrow.up.and.down.and.arrow.left.and.right")
+                            .frame(width: 20)
+                        Text(choice.rawValue).fontWeight(active ? .semibold : .regular)
+                        Spacer(minLength: 4)
+                        if active { Image(systemName: "checkmark").font(.callout.bold()) }
+                    }
+                    .foregroundStyle(active ? theme.accent : theme.ink)
+                    .padding(.horizontal, 11).frame(minHeight: 37)
+                    .background(active ? theme.selected : .clear, in: RoundedRectangle(cornerRadius: 9))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(choice.rawValue)
+                .accessibilityAddTraits(active ? .isSelected : [])
+            }
+        }
+    }
 
     var body: some View {
+        if let selected = app.sideBalance, app.canCompareSides {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Both sides").font(.headline)
+                    Label("Preview only", systemImage: "mic.slash").foregroundStyle(theme.secondary).font(.callout)
+                    Spacer()
+                    Button("Done") { app.preview(false) }
+                }
+                ForEach(SideBalance.allCases, id: \.self) { choice in
+                    let active = choice == selected
+                    Button { app.compareSides(choice) } label: {
+                        HStack(spacing: 10) {
+                            Text(choice.letter).font(.callout.bold()).frame(width: 22, height: 22)
+                                .background(active ? theme.selected : .primary.opacity(0.06), in: Circle())
+                            Text(choice.rawValue).font(.callout.weight(.medium))
+                                .frame(width: 82, alignment: .leading)
+                            SideSample(app: app, choice: choice)
+                                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(active ? theme.accent : .clear, lineWidth: 2))
+                        }.foregroundStyle(active ? theme.accent : theme.ink)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Preview \(choice.letter), \(choice.rawValue)")
+                    .accessibilityAddTraits(active ? .isSelected : [])
+                }
+            }.card()
+        } else {
+            controls
+        }
+    }
+
+    @ViewBuilder private var controls: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("Position").font(.headline)
                 Spacer()
+                if selected == .sides && app.canCompareSides && screen?.indicatorLayout(app.settings.badge, message: false).hasSides == true {
+                    Button("Compare") { app.compareSides(.original) }
+                        .buttonStyle(.plain).foregroundStyle(theme.accent).padding(.trailing, 10)
+                }
                 Button {
                     app.preview(!app.previewing)
                 } label: {
-                    Label(app.previewing ? "Hide preview" : "Show on screen",
+                    Label(app.previewing ? "Hide preview" : selected == .custom ? "Move on screen" : "Show on screen",
                           systemImage: app.previewing ? "eye.slash" : "eye")
                 }.buttonStyle(.plain).foregroundStyle(theme.accent)
                     .help("Preview with the microphone off")
             }
-            PlacementDiagram(app: app)
-            HStack(spacing: 4) {
-                ForEach(IndicatorPlacement.allCases, id: \.self) { choice in
-                    let active = selected == choice
-                    Button { app.choosePlacement(choice) } label: {
-                        HStack(spacing: 5) {
-                            if active { Image(systemName: "checkmark").font(.caption.bold()) }
-                            Text(choice.rawValue).fontWeight(active ? .semibold : .regular).lineLimit(1)
-                        }
-                        .foregroundStyle(active ? theme.accent : theme.ink)
-                        .frame(maxWidth: .infinity, minHeight: 30)
-                        .background(active ? theme.selected : .clear, in: RoundedRectangle(cornerRadius: 7))
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(choice.rawValue)
-                    .accessibilityAddTraits(active ? .isSelected : [])
+            HStack(spacing: 22) {
+                if let screen {
+                    PlacementDiagram(app: app, screen: screen).id(screenRevision)
+                        .frame(height: 180)
                 }
+                placementChoices.frame(minWidth: 168, maxWidth: 226)
+            }.onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+                screenRevision += 1
             }
-            .padding(3).background(theme.canvas, in: RoundedRectangle(cornerRadius: 10))
             if selected == .custom {
-                Label("Drag the preview to move it.", systemImage: "hand.draw")
+                Label("Drag the floating indicator on your desktop, even while recording.", systemImage: "hand.draw")
+                    .font(.callout).foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
+            } else if selected == .sides && screen?.indicatorLayout(app.settings.badge, message: false).hasSides != true {
+                Text("This display has no room beside the camera. It uses Drop down.")
                     .font(.callout).foregroundStyle(theme.secondary)
-            } else if selected == .sides && NSScreen.main?.indicatorLayout(app.settings.badge, message: false).hasSides != true {
-                Text("Both sides needs a camera cutout with room on each side. This display uses Drop down.")
-                    .font(.callout).foregroundStyle(theme.secondary)
+            }
+            Divider()
+            HStack(spacing: 14) {
+                Text("Solid")
+                Slider(value: Binding(get: { app.settings.badge.glass }, set: { value in
+                    if !app.previewing { app.preview(true) }
+                    app.update(\.badge.glass, value)
+                }), in: 0...1)
+                    .tint(theme.accent).disabled(reduceTransparency)
+                    .accessibilityLabel("Indicator glass")
+                    .accessibilityValue("\(Int((app.settings.badge.glass * 100).rounded())) percent")
+                Text("Glass")
+            }.font(.callout.weight(.medium))
+            if reduceTransparency {
+                Text("Reduce Transparency keeps the indicator solid.").font(.callout).foregroundStyle(theme.secondary)
             }
         }.card()
         HStack {
@@ -535,6 +598,7 @@ struct MainView: View {
     private var title: String {
         if app.page == .shortcutGuide { return "Shortcut setup" }
         if app.page == .setup { return "Set up dictation" }
+        if app.page == .prompts { return "System prompt" }
         return app.page.rawValue
     }
 
@@ -697,7 +761,8 @@ struct MainView: View {
         case .microphone: return app.microphoneReady
         case .model: return app.ready && app.busyID == nil &&
             (app.settings.provider != .local || pendingModel == nil || pendingModel == app.settings.localID)
-        case .output: return !app.settings.output.inserts || hasAccess
+        case .output: return true
+        case .accessibility: return hasAccess
         case .hotkey: return !app.settings.output.inserts || app.scope == .global
         case .test: return app.setupReady
         }
@@ -708,6 +773,7 @@ struct MainView: View {
         case .microphone: return "mic"
         case .model: return "waveform"
         case .output: return "text.cursor"
+        case .accessibility: return "hand.raised"
         case .hotkey: return "keyboard"
         case .test: return app.trial.passed ? "checkmark.circle" : "checklist"
         }
@@ -718,10 +784,10 @@ struct MainView: View {
         let review = current == .test && app.upgradeReview
         return VStack(alignment: .leading, spacing: current == .model || current == .test ? 15 : 22) {
             HStack {
-                Text(review ? "OpenVoiceKey \(app.setupVersion)" : "Setup · \(current.rawValue + 1) of \(SetupStep.allCases.count)")
+                Text(review ? "OpenVoiceKey \(app.setupVersion)" : "Setup · \(current.number) of \(SetupStep.steps.count)")
                     .font(.callout.weight(.medium)).foregroundStyle(theme.secondary)
                 if !review {
-                    ProgressView(value: Double(current.rawValue + 1), total: Double(SetupStep.allCases.count))
+                    ProgressView(value: Double(current.number), total: Double(SetupStep.steps.count))
                         .frame(width: 105).tint(accent).accessibilityLabel("Setup progress")
                 }
                 Spacer()
@@ -739,10 +805,11 @@ struct MainView: View {
                 case .microphone: microphoneChoice
                 case .model: speechChoice
                 case .output: outputChoice
+                case .accessibility: typingPermission
                 case .hotkey: hotkeyChoice
                 case .test: practice
                 }
-            }.card(current == .model ? 15 : 19)
+            }.card(current == .output ? 8 : current == .model ? 15 : 19)
             HStack {
                 if review {
                     Button("Review setup") { app.beginSetup() }
@@ -752,11 +819,14 @@ struct MainView: View {
                 Spacer()
                 if current == .test {
                     if app.setupReady {
-                        Button("Continue") { app.finishSetup() }
+                        Button("Finish setup") { app.finishSetup(confirmLogin: true) }
                             .buttonStyle(.borderedProminent).tint(primaryButton)
                     } else {
                         Button("Finish setup") { app.beginSetup(app.requiredSetup ?? .microphone) }
                     }
+                } else if current == .accessibility && !hasAccess {
+                    Button(accessTitle) { app.requestInsertion() }
+                        .buttonStyle(.borderedProminent).tint(primaryButton)
                 } else if setupReadyForNext {
                     Button("Continue") { app.setupNext(1) }
                         .buttonStyle(.borderedProminent).tint(primaryButton)
@@ -919,29 +989,74 @@ struct MainView: View {
         }
     }
 
-    @ViewBuilder private var outputChoice: some View {
-        outputMenu
-        if app.settings.output.inserts {
-            if hasAccess {
-                Label("Accessibility allowed", systemImage: "checkmark.circle")
-            } else {
-                Text("Allow Accessibility so OpenVoiceKey can type in the text box you’re using.")
-                Button(app.accessRequested ? "Open Accessibility Settings" : "Allow Accessibility…") { app.requestInsertion() }
-                    .buttonStyle(.borderedProminent).controlSize(.large).tint(primaryButton)
-                if app.accessRequested {
-                    HStack {
-                        ApplicationReference().frame(width: 56, height: 56)
-                        Text("If OpenVoiceKey is missing, drag this icon into Accessibility. Turn it on and reopen if asked.")
-                            .foregroundStyle(theme.secondary).font(.callout)
+    // Each choice is visible. Permission is a separate, conditional step.
+    private var outputChoice: some View {
+        VStack(spacing: 3) {
+            outputRow(.cursor, "text.cursor", "Type in the active app", "Put text where you’re typing when you stop.")
+            outputRow(.both, "doc.on.doc", "Type and copy", "Also keep a copy on the Mac clipboard.")
+            outputRow(.clipboard, "clipboard", "Copy to clipboard", "Paste it yourself with ⌘V.")
+            outputRow(.review, "text.alignleft", "Review here", "Read the result before you copy it.")
+            outputRow(.secondary, "square.stack", "Second clipboard", "Keep one result in memory without replacing your clipboard.")
+        }
+    }
+
+    private func outputRow(_ mode: Destination, _ symbol: String, _ name: String, _ hint: String) -> some View {
+        let selected = app.settings.output == mode
+        return Button { app.update(\.output, mode) } label: {
+            HStack(spacing: 13) {
+                Image(systemName: symbol).font(.system(size: 17)).frame(width: 23)
+                    .foregroundStyle(selected ? accent : theme.secondary)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(name).fontWeight(.semibold)
+                    Text(hint).font(.callout).foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 5)
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 17)).foregroundStyle(selected ? accent : theme.secondary)
+            }.padding(.horizontal, 13).padding(.vertical, 11)
+            .background(selected ? theme.selected : .clear, in: RoundedRectangle(cornerRadius: 9))
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(name).accessibilityHint(hint)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var accessTitle: String { app.accessRequested ? "Reopen Accessibility" : "Open Accessibility" }
+
+    @ViewBuilder private var typingPermission: some View {
+        if hasAccess {
+            Label("Accessibility is on", systemImage: "checkmark.circle.fill")
+                .font(.headline).foregroundStyle(accent)
+            Text("Your words can go straight into the active text box.").foregroundStyle(theme.secondary)
+        } else {
+            Text("Accessibility lets OpenVoiceKey control other apps to type your dictation into the active text box.")
+                .fixedSize(horizontal: false, vertical: true).lineSpacing(2)
+            Divider()
+            HStack(spacing: 16) {
+                ApplicationReference().frame(width: 54, height: 54)
+                    .padding(7).background(theme.selected, in: RoundedRectangle(cornerRadius: 15))
+                    .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(accent.opacity(0.7),
+                            style: StrokeStyle(lineWidth: 1, dash: [4, 4])).allowsHitTesting(false))
+                    .help("Drag OpenVoiceKey into the Accessibility list")
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Turn on OpenVoiceKey in the list.").font(.headline)
+                    Text("If it’s missing, drag this icon into the list first.")
+                        .foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
+                    if app.accessRequested {
                         Button("Show in Finder") { app.revealApplication() }
+                            .buttonStyle(.plain).foregroundStyle(accent).font(.callout)
                     }
                 }
-                Button("Review here instead") { app.update(\.output, Destination.review) }
-                    .buttonStyle(.plain).foregroundStyle(accent)
             }
         }
-        if app.settings.output != .cursor {
-            Text(app.settings.output.detail).font(.callout).foregroundStyle(theme.secondary)
+    }
+
+    @ViewBuilder private var loginChoice: some View {
+        Toggle("Open at login", isOn: Binding(get: { app.loginSelected }, set: app.chooseLogin))
+            .toggleStyle(.switch).controlSize(.small).frame(maxWidth: .infinity, alignment: .leading)
+            .help("Start OpenVoiceKey when you sign in to this Mac.")
+        if app.loginStatus == .requiresApproval && app.loginSelected {
+            Button("Allow in Login Items…") { app.openLoginSettings() }
+                .buttonStyle(.plain).foregroundStyle(accent)
         }
     }
 
@@ -1005,6 +1120,7 @@ struct MainView: View {
             }
             Divider()
             closeChoice
+            loginChoice
             Divider()
             if app.tryingShortcut {
                 HStack {
@@ -1202,15 +1318,20 @@ struct MainView: View {
 
     private var shortcutMenu: some View {
         Menu {
-            Button(app.scope == .global && !app.holdingModifier ? "Try Right Option…" : "Use Right Option") { app.useRightOption() }
-            Button("Record a shortcut…") { recordingKey = true }
-            Divider()
-            ForEach(Shortcut.labels.indices, id: \.self) { i in
-                Button(Shortcut.labels[i]) { app.selectShortcut(i) }
-            }
-            if let item = app.settings.customShortcut, item.code != 61 {
+            Button(app.scope == .global && !app.holdingModifier ? "Try Right Option…" : "Right Option") { app.useRightOption() }
+            Button("Option + Space") { app.chooseSimpleKey(Shortcut.optionSpace) }
+            Button("Right Command") { app.chooseSimpleKey(Shortcut.rightCommand) }
+            if let item = app.settings.customShortcut,
+               ![Shortcut.rightOption, Shortcut.optionSpace, Shortcut.rightCommand].contains(item) {
                 Button(item.label) { app.selectShortcut(-1) }
             }
+            Divider()
+            Menu("More shortcuts") {
+                ForEach(Shortcut.labels.indices, id: \.self) { i in
+                    Button(Shortcut.labels[i]) { app.selectShortcut(i) }
+                }
+            }
+            Button("Record a shortcut…") { recordingKey = true }
             if app.page == .dictate {
                 Divider()
                 if app.scope != .off {
@@ -1264,9 +1385,9 @@ struct MainView: View {
 
     private var insertAccess: some View {
         HStack {
-            Text("Accessibility is off. Use Copy for now.").font(.callout)
+            Text("Typing in other apps needs Accessibility.").font(.callout)
             Spacer()
-            Button("Allow typing…") {
+            Button("Set up typing…") {
                 app.requestInsertion()
             }
         }
@@ -1350,13 +1471,22 @@ struct MainView: View {
         Picker("Provider", selection: app.binding(\.provider)) {
             ForEach(Provider.allCases, id: \.self) { provider in Text(provider.rawValue).tag(provider) }
         }.labelsHidden().pickerStyle(.segmented).controlSize(.large).frame(maxWidth: .infinity).disabled(app.busyID != nil)
-        HStack {
-            Label(app.settings.provider == .local ? app.modelTitle : providerText,
-                  systemImage: app.settings.provider == .local ? "mic" : "cloud").font(.headline)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer()
-            Button("Prompts…") { app.page = .prompts }
-        }
+        Button { app.page = .prompts } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "text.bubble").font(.system(size: 18)).foregroundStyle(accent)
+                    .frame(width: 35, height: 35).background(theme.selected, in: RoundedRectangle(cornerRadius: 10))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("System prompt").font(.headline)
+                    Text(app.settings.prompt.instructions.isEmpty ? "Set the writing style for \(app.modelTitle)."
+                         : "\(app.modelTitle) · " + (app.settings.prompt.wantsEditing ? "Editing on" : "Saved · Editing off"))
+                        .font(.callout).foregroundStyle(theme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 5)
+                Text(app.settings.prompt.instructions.isEmpty ? "Add prompt" : "Edit prompt").fontWeight(.medium).foregroundStyle(accent)
+                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(theme.secondary)
+            }.card(13).contentShape(Rectangle())
+        }.buttonStyle(.plain)
         if app.settings.provider == .local {
             localModelsTitle
             let sorted = app.catalog.byDownloadSize
@@ -1388,15 +1518,15 @@ struct MainView: View {
                     }.padding(.horizontal, 14).padding(.vertical, 11)
                 }
             }.card(0)
-            Text("Downloads come from Hugging Face. Dictation works offline.").foregroundStyle(theme.secondary).font(.callout)
-            Toggle("Check GitHub daily for model list updates", isOn: app.binding(\.autoCheck))
+            Text("Download once from Hugging Face. Dictate offline.").foregroundStyle(theme.secondary).font(.callout)
+            Toggle("Check GitHub for new models daily", isOn: app.binding(\.autoCheck))
                 .help("Model downloads are manual and verified with SHA-256.")
         } else {
             let provider = app.settings.provider
             VStack(alignment: .leading, spacing: 14) {
-                Text("Experimental · Use your own " + provider.rawValue + " key").font(.headline)
+                Text(provider.rawValue + " API key · Experimental").font(.headline)
                 Text(provider.apiModel).font(.callout.monospaced()).foregroundStyle(theme.secondary)
-                Text("New audio goes to \(provider.rawValue). Editing sends the transcript and instructions separately. Provider fees and data policies apply.")
+                Text("Audio goes to \(provider.rawValue). Prompt editing sends text separately. Provider fees and data policies apply.")
                     .fixedSize(horizontal: false, vertical: true)
                 SecureField("Enter a \(provider.rawValue) API key", text: $key).textFieldStyle(.roundedBorder)
                 HStack {
@@ -1485,55 +1615,57 @@ struct MainView: View {
 
     @ViewBuilder private var prompts: some View {
         let provider = app.settings.provider
-        Label(app.modelTitle, systemImage: provider == .local ? "laptopcomputer" : "cloud")
-            .font(.headline).help("Saved for this model only")
-        if provider == .google {
-            VStack(alignment: .leading, spacing: 9) {
-                Toggle("Smart transcription", isOn: app.binding(\.prompt.smart)).font(.headline)
-                Text("Google can remove filler words and follow spoken edits. Leave off to request verbatim transcription.")
-                    .foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
-            }.card()
-        } else {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Recognition hints").font(.headline)
-                Text(provider == .local ? "Names and spelling for Whisper"
-                     : "Sent to OpenAI with your audio.")
-                    .foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
-                TextField("Example  ·  OpenVoiceKey, GitHub, macOS", text: app.binding(\.prompt.hint), axis: .vertical)
-                    .textFieldStyle(.roundedBorder).lineLimit(1...4)
-            }.card()
-        }
-        VStack(alignment: .leading, spacing: 10) {
-            Toggle("Edit with a system prompt", isOn: app.binding(\.prompt.edit)).font(.headline)
-            if provider == .local {
-                Text(Editing.available ? "Uses Apple Intelligence on this Mac."
-                     : "Requires macOS 26 and Apple Intelligence. You can still save a prompt.")
-                    .foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
-            } else {
-                Text("Sends the transcript and prompt to \(provider.editor) in a second request. Extra fees may apply.")
-                    .foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            TextEditor(text: app.binding(\.prompt.instructions)).scrollContentBackground(.hidden)
-                .frame(height: 74).padding(8).background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(alignment: .topLeading) {
-                    if app.settings.prompt.instructions.isEmpty {
-                        Text("Keep my wording, remove hesitations and use a new line for each list item.")
-                            .foregroundStyle(theme.secondary).padding(12).allowsHitTesting(false)
-                    }
-                }
+        let prompt = app.settings.prompt
+        let available = provider != .local || Editing.available
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Menu("Use an example") {
+                Label(app.modelTitle, systemImage: provider == .local ? "laptopcomputer" : "cloud").font(.headline)
+                Spacer()
+                Menu("Examples") {
                     Button("Light cleanup") { app.update(\.prompt.instructions, "Remove hesitations and repeated words. Keep my tone and wording. Fix punctuation.") }
                     Button("Task list") { app.update(\.prompt.instructions, "Put each task on a separate bullet. Keep names, dates and technical spelling exactly as dictated.") }
                     Button("Short email") { app.update(\.prompt.instructions, "Format this as a concise email with short paragraphs. Do not invent a greeting, signature or facts.") }
                 }.fixedSize()
-                Spacer()
-                Text(app.settings.prompt.wantsEditing ? "Editing enabled" : "No edit request")
-                    .font(.caption).foregroundStyle(theme.secondary)
             }
+            TextEditor(text: app.binding(\.prompt.instructions))
+                .font(.system(size: 14)).scrollContentBackground(.hidden)
+                .frame(height: 108).padding(10).background(theme.canvas, in: RoundedRectangle(cornerRadius: 9))
+                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(theme.rule).allowsHitTesting(false))
+                .overlay(alignment: .topLeading) {
+                    if prompt.instructions.isEmpty {
+                        Text("Keep my wording. Start a new line for each list item.")
+                            .foregroundStyle(theme.secondary).padding(15).allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }.accessibilityLabel("System prompt for " + app.modelTitle)
+            HStack {
+                Toggle("Apply after dictation", isOn: app.binding(\.prompt.edit)).toggleStyle(.switch)
+                    .disabled(!prompt.edit && (!available || prompt.instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                Spacer()
+                Text(!available ? "Editing unavailable" : prompt.wantsEditing ? "On" : "Off")
+                    .font(.callout).foregroundStyle(theme.secondary)
+            }
+            Text(provider == .local
+                ? available ? "Apple Intelligence edits the transcript on this Mac." : "Save a prompt now. Editing needs Apple Intelligence on macOS 26 or later."
+                : "Sends your transcript and prompt to \(provider.editor) for a second request. Extra fees may apply.")
+                .font(.callout).foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
         }.card()
+        if provider == .google {
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle("Smart transcription", isOn: app.binding(\.prompt.smart)).font(.headline)
+                Text("Let Google remove fillers and follow spoken edits during transcription.")
+                    .foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
+            }.card()
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Names and spellings").font(.headline)
+                TextField("OpenVoiceKey, GitHub, macOS", text: app.binding(\.prompt.hint), axis: .vertical)
+                    .textFieldStyle(.roundedBorder).lineLimit(1...4)
+                    .accessibilityLabel("Recognition hints")
+                Text(provider == .local ? "Help Whisper recognize these words." : "Sent to OpenAI with your audio.")
+                    .font(.callout).foregroundStyle(theme.secondary)
+            }.card()
+        }
     }
-
 
     @ViewBuilder private var settings: some View {
         switch app.preferences {
@@ -1565,6 +1697,7 @@ struct MainView: View {
                 }
             }.card()
             VStack(alignment: .leading, spacing: 10) {
+                loginChoice
                 closeChoice
                 Divider()
                 outputMenu

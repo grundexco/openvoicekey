@@ -95,6 +95,32 @@ import Foundation
             precondition(!badge.canDrag(preview: false))
             precondition(badge.canDrag(preview: true) == (anchor != .notch && anchor != .bottom))
         }
+        precondition(SetupStep.steps.count == 5 && SetupStep.accessibility.number == 3 && SetupStep.hotkey.number == 4)
+        for destination in Destination.allCases {
+            for access in [false, true] {
+                let required = destination.inserts && !access
+                precondition(SetupStep.output.next(1, output: destination, allowed: access) == (required ? .accessibility : .hotkey))
+                precondition(SetupStep.accessibility.next(1, output: destination, allowed: access) == (required ? nil : .hotkey))
+                precondition(SetupStep.hotkey.next(-1, output: destination, allowed: access) == .output)
+                precondition(SetupStep.accessibility.next(-1, output: destination, allowed: access) == .output)
+            }
+        }
+        var style = IndicatorOptions()
+        precondition(style.glass == 0)
+        style.glass = -0.1
+        precondition(style.glass == 0)
+        style.glass = 2
+        precondition(style.glass == 1)
+        style.glass = .nan
+        precondition(style.glass == 0)
+        style.glass = 0.65
+        for choice in IndicatorPlacement.allCases {
+            style.placement = choice
+            precondition(style.canDrag(preview: false, recording: true) == (choice == .custom))
+            let copy = try JSONDecoder().decode(IndicatorOptions.self, from: JSONEncoder().encode(style))
+            precondition(copy.glass == 0.65 && copy.placement == choice)
+        }
+        print("PASS · all destination and permission paths, shared appearance limits, persistence and Custom drag policy")
         indicatorSeams()
         let point = IndicatorOptions().origin(size: CGSize(width: 256, height: 50),
             visible: CGRect(x: 80, y: 0, width: 1976, height: 1290), safeTop: 1291, notchCenter: 1028)
@@ -107,7 +133,7 @@ import Foundation
             precondition(decoded == options && decoded.menuIcon == icon)
         }
         precondition(Settings().output == .cursor && Settings().pasteFallback)
-        print("PASS · hardware notch alignment with a side Dock, dragging only in Custom preview")
+        print("PASS · hardware notch alignment with a side Dock, Custom dragging in preview and while recording")
         precondition(Set(Cue.allCases.map(\.rawValue)).count == 6)
         precondition(SoundOptions().enabled && SoundOptions().processing)
         var oldSound = try JSONDecoder().decode(SoundOptions.self, from: Data(#"{"enabled":false,"volume":0.3,"processing":true}"#.utf8))
@@ -254,12 +280,12 @@ import Foundation
         precondition(choice.activation == .toggle && launch() == .microphone && choice.microphoneUID == nil)
         choice.setupCompleted = true
         precondition(launch() == .test && launch(false) == .microphone && launch(true,false) == .model)
-        precondition(launch(true,true,false,false) == .output && launch(true,true,true,false) == .hotkey)
+        precondition(launch(true,true,false,false) == .accessibility && launch(true,true,true,false) == .hotkey)
         choice.setupVersion = "new"
         precondition(launch() == nil)
         for output in Destination.allCases {
             choice.output = output
-            precondition(launch(true,true,false,false) == (output.inserts ? .output : nil))
+            precondition(launch(true,true,false,false) == (output.inserts ? .accessibility : nil))
         }
         choice.activation = .hold
         choice.microphoneUID = "studio"

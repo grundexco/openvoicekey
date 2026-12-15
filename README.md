@@ -16,7 +16,7 @@ offline with Whisper or bring your own OpenAI or Google API key.
 ## Get started
 
 The Mac preview requires macOS 14 or later on Apple silicon.
-The download above is 0.4.0. This checkout is 0.15.0 (build 23), a local rehearsal for 1.0. See [known limitations and recovery](docs/RELEASE.md).
+The download above is 0.4.0. This checkout is 0.16.0 (build 24), a local rehearsal for 1.0. See [known limitations and recovery](docs/RELEASE.md).
 The ZIP is ad hoc signed and has no Apple notarization. macOS may prevent a
 downloaded build from opening. You can also build it locally with the steps below.
 
@@ -32,16 +32,17 @@ Settings.
    choose another in **Settings → General**.
 2. Download a free Whisper model. Base English runs locally. Choose a
    multilingual model for other languages. **Other providers…** opens Models.
-3. To write where you’re working, choose **Type in the active text box**.
-   Allow OpenVoiceKey in **Privacy & Security → Accessibility**. If the app
-   is missing, drag the icon from the setup card into the list. You can
-   also choose **Review here** without granting Accessibility.
+3. Choose **Type in the active app**, **Type and copy**, **Copy to clipboard**,
+   **Review here** or **Second clipboard**. Only the two typing choices need
+   Accessibility. If asked, click **Open Accessibility** and turn on
+   OpenVoiceKey. If it’s missing, drag the app icon from Setup into the list.
+   Use **Back** to choose a different destination.
 4. Set your **Hotkey** and enable it. **Toggle** starts and stops with two
    separate taps. **Hold** records until you release the key. If the key
    only works inside the window, follow the [shortcut guide](#use-right-option-in-other-apps).
-5. Pick what happens when you close the window. Choose **Test hotkey**
+5. Choose whether to open at login and what happens when you close the window. Choose **Test hotkey**
    to see a short banner below the camera without recording, or **Try
-   dictation** for an optional local microphone test. Select **Continue**
+   dictation** for an optional local microphone test. Select **Finish setup**
    when you’re ready. You can return through **Settings → Setup**.
 
 ![Compare free local models in Setup](docs/model-guide.png)
@@ -66,6 +67,11 @@ The test skips prompt editing, history and automatic copies.
 A working hotkey and permission to type are separate. An ad hoc build can
 need permission again after an update. Check the running copy in System
 Settings. OpenVoiceKey checks again when you return.
+
+**Open at login** is preselected on first setup. Finishing setup applies the
+choice. Skipping setup leaves macOS login items alone. Change it anytime
+in **Settings → General**. If macOS asks for approval, use **Allow in Login
+Items**. Existing installs keep their current macOS preference.
 
 ### Quick copies
 
@@ -115,7 +121,8 @@ for direct writes only. A sent Paste or uncertain write is never repeated.
 
 ![Shortcut and output settings](docs/settings.png)
 
-Choose a preset or use **Record shortcut… → Save and enable**. A bare key
+Try **Right Option** (default), **Option + Space** or **Right Command**.
+The original combinations are under **More shortcuts**. You can also use **Record shortcut… → Save and enable**. A bare key
 replaces its normal action system-wide while enabled. macOS reserves some keys.
 If registration fails, OpenVoiceKey tries to restore your previous shortcut.
 
@@ -128,8 +135,8 @@ as a start and stop button in either mode.
 
 ### Use Right Option in other apps
 
-1. If you want automatic insertion, open **Setup → Allow Accessibility…**
-   first. That access can also enable modifier keys. If a combination already
+1. If you want automatic insertion, select **Type in the active app** or
+   **Type and copy** in Setup. Choose **Open Accessibility** if asked. That access can also enable modifier keys. If a combination already
    works, select **Try Right Option…** in Setup. OpenVoiceKey keeps your
    current key until you pass the test and choose **Use Right Option**.
    For review or clipboard output, **OpenVoiceKey → Set Up Input Monitoring…**
@@ -164,13 +171,16 @@ levels with the microphone off. **Show on screen** lets you try the real panel.
 - **Both sides** opens across the camera row. The timer sits on the left and
   the waveform and Stop sit on the right. This can temporarily cover nearby
   menu items. Displays without enough room or a cutout use Drop down.
-- **Bottom** centers the same black indicator above the Dock.
-- **Custom** lets you drag the preview in Settings or on screen. Your previous
-  corner or top placement stays put until you move it.
+- **Bottom** centers the indicator above the Dock.
+- **Custom** lets you drag the floating indicator on your desktop during
+  preview or recording. Select **Move on screen** to bring it back.
+  The small map reflects the position on your display.
 
-The red button stops recording and transcribes the take. Press Esc twice or
-choose **Cancel dictation** in the menu bar to discard it. The indicator
-stays fixed during dictation and respects Reduce Motion.
+The **Solid–Glass** slider changes the background for all four positions.
+Reduce Transparency keeps it opaque. Reduce Motion disables the start
+highlight and transitions. The red Stop button ends the recording and
+transcribes it. Press Esc twice or choose **Cancel dictation** in the menu
+bar to discard it.
 
 ![Choose a recording indicator position](docs/indicator.png)
 
@@ -260,7 +270,7 @@ and clipboard-only outputs keep standalone text.
 ## Private spelling preferences
 
 Type preferred names and phrase substitutions in **Dictionary**. Recognition
-hints under **Models → Prompts** apply to the selected model. This build excludes the
+hints under **Models → System prompt** apply to the selected model. This build excludes the
 experimental window picker and screen capture. It never needs Screen Recording
 permission. The image test uses generated text only.
 
@@ -270,12 +280,12 @@ permission. The image test uses generated text only.
 
 ![Per-model prompt options](docs/prompts.png)
 
-Choose a model, then open **Prompts**. Each local model and cloud provider
+Choose a model, then open **System prompt**. Each local model and cloud provider
 has its own preferences. Whisper and OpenAI accept short recognition hints.
 Google offers Smart transcription with spoken edits. The local cleanup rules
 run next.
 
-**Edit with a system prompt** is optional and off by default. Add a formatting
+**Apply after dictation** is optional and off by default. Add a formatting
 instruction or use an example. In local mode it uses Apple Intelligence when
 available on macOS 26 or newer with a compatible build. No cloud fallback is
 used. With a cloud provider, this sends the current transcript and editing

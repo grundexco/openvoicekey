@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.16.0 · Build 24 · Unreleased Mac rehearsal
+
+- Show all five destinations in Setup. Ask separately for Accessibility only when typing needs it.
+- Offer Open at login in Setup and General. Respect existing Mac login items.
+- Keep Right Option as the default and add Option + Space and Right Command to quick choices.
+- Make the per-model System prompt editor easier to find. Keep prompt editing opt-in.
+- Match the position map to the display. Move Custom on the desktop during preview or recording.
+- Share one Solid–Glass slider across positions. Add a gentle floating transition and a brief start highlight.
+
 ## 0.15.0 · Build 23 · Unreleased Mac rehearsal
 
 - Expand Both sides horizontally in the camera row. Keep Drop down as the default.

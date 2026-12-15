@@ -95,7 +95,14 @@ struct IndicatorOptions: Codable, Equatable {
             }
         }
     }
-    func canDrag(preview: Bool) -> Bool { preview && placement == .custom }
+    func canDrag(preview: Bool, recording: Bool = false) -> Bool {
+        placement == .custom && (preview || recording)
+    }
+    private var savedGlass: Double?
+    var glass: Double {
+        get { min(1, max(0, savedGlass ?? 0)) }
+        set { savedGlass = newValue.isFinite && newValue > 0 ? min(1, newValue) : nil }
+    }
     private var savedIcon: MenuIcon?
     var menuIcon: MenuIcon {
         get { savedIcon ?? .waveform }

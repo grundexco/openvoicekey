@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import ServiceManagement
 import SwiftUI
 
 enum Page: String, CaseIterable {
@@ -73,6 +74,46 @@ enum BadgeMessage: Equatable {
     @Published private(set) var cursorTest: Bool?
     @Published private(set) var hasCloudKey = false
     @Published private(set) var accessRequested = false
+    // macOS owns the actual registration. A new user sees a checked
+    // preference, but nothing is registered until they finish setup.
+    @Published private(set) var loginStatus = SMAppService.Status.notRegistered
+    @Published private(set) var loginDraft: Bool?
+    var loginSelected: Bool {
+        if page == .setup, let loginDraft { return loginDraft }
+        return loginStatus == .enabled || loginStatus == .requiresApproval ||
+            (page == .setup && setupStep == .test && settings.setupCompleted != true && loginStatus == .notRegistered)
+    }
+    func refreshLogin() {
+        guard !testing else { return }
+        let current = SMAppService.mainApp.status
+        if loginStatus != current { loginStatus = current }
+    }
+    func chooseLogin(_ enabled: Bool) {
+        guard idle else { return }
+        if page == .setup { loginDraft = enabled }
+        else { applyLogin(enabled) }
+    }
+    private func applyLogin(_ enabled: Bool) {
+        refreshLogin()
+        let registered = loginStatus == .enabled || loginStatus == .requiresApproval
+        guard enabled != registered else { return }
+        if testing {
+            loginStatus = enabled ? .enabled : .notRegistered
+            return
+        }
+        do {
+            if enabled { try SMAppService.mainApp.register() }
+            else { try SMAppService.mainApp.unregister() }
+        } catch {
+            self.error = enabled ? "Couldn’t turn on Open at Login. Move OpenVoiceKey to Applications and try again in Settings."
+                                 : "Couldn’t turn off Open at Login. Check Login Items in System Settings."
+        }
+        refreshLogin()
+        if loginStatus == .requiresApproval { notice = "Allow OpenVoiceKey in System Settings → General → Login Items." }
+    }
+    func openLoginSettings() {
+        if !testing { SMAppService.openSystemSettingsLoginItems() }
+    }
     @Published private(set) var inputs = InputDevices()
     @Published private(set) var setupStep = SetupStep.microphone
     @Published private(set) var testingHold = false
@@ -170,7 +211,8 @@ enum BadgeMessage: Equatable {
     }
 
     func setupNext(_ direction: Int) {
-        guard idle, page == .setup, let step = SetupStep(rawValue: setupStep.rawValue + direction) else { return }
+        guard idle, page == .setup,
+              let step = setupStep.next(direction, output: settings.output, allowed: insertionAllowed) else { return }
         setTryMode(false)
         endPractice()
         setupStep = step
@@ -262,7 +304,7 @@ enum BadgeMessage: Equatable {
     }
     @Published var page = Page.dictate {
         didSet {
-            if page != oldValue && oldValue == .setup { endPractice() }
+            if page != oldValue && oldValue == .setup { endPractice(); loginDraft = nil }
             if page != oldValue && tryingShortcut { setTryMode(false) }
             if idle && page != oldValue && (oldValue == .setup || oldValue == .shortcutGuide) { shortcut.discardGesture() }
             // The permission guide explicitly checks two taps even in Hold.
@@ -284,6 +326,14 @@ enum BadgeMessage: Equatable {
     @Published private(set) var last: Entry?
     @Published private(set) var secondary: Entry?
     @Published private(set) var previewing = false
+    @Published private(set) var sideBalance: SideBalance?
+    var canCompareSides: Bool { testing || Bundle.main.bundleIdentifier?.hasSuffix(".dev") == true }
+
+    func compareSides(_ balance: SideBalance) {
+        guard canCompareSides, idle, settings.badge.placement == .sides else { return }
+        sideBalance = balance
+        if previewing { onChange?() } else { preview(true) }
+    }
     @Published private(set) var editing = false
     private var capturingKey = false
     var statusText: String { editing ? "Editing" : session.phase.rawValue }
@@ -354,7 +404,9 @@ enum BadgeMessage: Equatable {
             refreshAccess()
             if let step = requiredSetup { setupStep = step; page = .setup }
             let resume = consumeShortcutResume()
-            if CommandLine.arguments.contains("--setup") {
+            if CommandLine.arguments.contains("--setup-output") {
+                beginSetup(.output)
+            } else if CommandLine.arguments.contains("--setup") {
                 beginSetup()
             } else if resume || CommandLine.arguments.contains("--shortcut-setup") {
                 showShortcutGuide()
@@ -390,6 +442,7 @@ enum BadgeMessage: Equatable {
 
     func refreshAccess() {
         guard !testing else { return }
+        refreshLogin()
         let audio = AVCaptureDevice.authorizationStatus(for: .audio)
         let insertion = AXIsProcessTrusted()
         if micAccess != audio { micAccess = audio }
@@ -437,22 +490,29 @@ enum BadgeMessage: Equatable {
 
     func requestInsertion() {
         guard !testing, idle else { return }
-        if settings.output.inserts { beginSetup(.output) }
-        if !accessRequested && !AXIsProcessTrusted() {
-            accessRequested = true
-            _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-        } else if !AXIsProcessTrusted() { privacyPane("Accessibility") }
         refreshAccess()
+        guard !insertionAllowed else { return }
+        if settings.output.inserts && (page != .setup || setupStep != .accessibility) {
+            beginSetup(.accessibility)
+            return
+        }
+        accessRequested = true
+        privacyPane("Accessibility")
     }
 
-    func finishSetup() {
+    func finishSetup(confirmLogin: Bool = false) {
         guard idle else { return }
         setTryMode(false)
         if setupReady {
             var next = settings
             next.setupCompleted = true
             next.setupVersion = setupVersion
+            let commitLogin = confirmLogin && page == .setup && setupStep == .test &&
+                (loginDraft != nil || settings.setupCompleted != true)
+            let wantsLogin = loginSelected
             save(next)
+            guard settings.setupCompleted == true && settings.setupVersion == setupVersion else { return }
+            if commitLogin { applyLogin(wantsLogin) }
         }
         page = .dictate
     }
@@ -674,6 +734,15 @@ enum BadgeMessage: Equatable {
         save(next)
     }
 
+    func chooseSimpleKey(_ chord: KeyChord) {
+        guard idle, chord == Shortcut.optionSpace || chord == Shortcut.rightCommand else { return }
+        var next = settings
+        next.customShortcut = chord
+        next.useCustomShortcut = true
+        next.shortcutEnabled = true
+        save(next, requireGlobal: scope == .global)
+    }
+
     func selectShortcut(_ index: Int) {
         guard idle else { return }
         var next = settings
@@ -698,12 +767,14 @@ enum BadgeMessage: Equatable {
     func preview(_ shown: Bool) {
         guard idle, previewing != shown else { return }
         if shown { dismissMessage() }
+        if !shown { sideBalance = nil }
         previewing = shown
         onChange?()
     }
 
     func moveBadge(frame: CGRect, visible: CGRect, display: UInt32?) {
-        guard idle, settings.badge.canDrag(preview: previewing) else { return }
+        guard settings.badge.canDrag(preview: idle && previewing,
+              recording: !practice.active && (phase == .starting || phase == .listening)) else { return }
         var next = settings
         next.badge.place(frame, in: visible, display: display)
         save(next)
@@ -1341,6 +1412,10 @@ extension Controller {
         editing = false
         testAccess(mic: .authorized, insertion: true)
         settings = Settings()
+        sideBalance = nil
+        previewing = false
+        loginStatus = .notRegistered
+        loginDraft = nil
         setupStep = .microphone
         accessRequested = false
         settings.customShortcut = Shortcut.rightOption
@@ -1360,13 +1435,17 @@ extension Controller {
         page = .dictate
         let demo = Entry(text: "Keep the second take and bring the drums in one bar later.", model: modelTitle, seconds: 8)
         switch state {
-        case "Setup", "Incomplete", "EnableInsertion":
+        case "Setup", "Incomplete", "EnableInsertion", "AccessGranted", "AccessIntro":
             testAccess(mic: state == "EnableInsertion" ? .authorized : .notDetermined, insertion: false)
             accessRequested = state == "EnableInsertion"
-            if accessRequested { setupStep = .output }
+            if accessRequested || state == "AccessGranted" || state == "AccessIntro" {
+                setupStep = .accessibility
+                testAccess(mic: .authorized, insertion: state == "AccessGranted")
+            }
             scope = .local
             if state != "Incomplete" { page = .setup }
-        case "Starting", "Listening", "ConfirmCancel", "Transcribing", "Editing":
+        case "Starting", "Listening", "ConfirmCancel", "Transcribing", "Editing", "CustomListening":
+            if state == "CustomListening" { settings.badge.placement = .custom }
             let id = session.begin()!
             if state != "Starting" { _ = session.transition(id, to: .listening) }
             if state == "Transcribing" || state == "Editing" { _ = session.transition(id, to: .decoding) }
@@ -1426,7 +1505,24 @@ extension Controller {
             if state == "Cloud" { settings.provider = .openAI }
             if state == "Download" { busyID = catalog.models.last?.id; progress = 0.37 }
         case "Dictionary": page = .dictionary
-        case "Prompts": page = .prompts
+        case "Prompts", "GooglePrompt", "CloudPrompt":
+            page = .prompts
+            if state != "Prompts" { settings.provider = state == "GooglePrompt" ? .google : .openAI }
+        case "Comparison":
+            page = .settings
+            preferences = .recording
+            settings.badge.placement = .sides
+            sideBalance = .paired
+            previewing = true
+        case "CustomIndicator", "SideIndicator", "GlassIndicator":
+            page = .settings
+            preferences = .recording
+            settings.badge.placement = state == "CustomIndicator" ? .custom : state == "SideIndicator" ? .sides : .bottom
+            settings.badge.glass = 0.75
+        case "LoginSetup":
+            loginStatus = .notRegistered
+            setupStep = .test
+            page = .setup
         case "General", "Typed":
             page = .settings
             preferences = .shortcut

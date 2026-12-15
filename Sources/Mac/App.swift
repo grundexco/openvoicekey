@@ -435,7 +435,7 @@ import SwiftUI
         statusButton?.contentTintColor = app.phase == .listening ? .systemRed : nil
         statusButton?.toolTip = "OpenVoiceKey · " + app.statusText
         if app.idle && !app.previewing && app.badgeMessage == nil {
-            motion.hide(badge, animated: !isSelfTest && display.options.position == .notch)
+            motion.hide(badge, animated: !isSelfTest || animateTestTake)
             activeScreen = nil
             return
         }
@@ -450,7 +450,8 @@ import SwiftUI
         let level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + (aboveMenu ? 1 : 0))
         if badge.level != level { badge.level = level }
         if isSelfTest && !animateTestTake { badge.setFrame(layout.frame, display: false); return }
-        motion.show(badge, at: layout, animated: options.position == .notch)
+        motion.show(badge, at: layout, animated: true, floating: options.position != .notch,
+                    glass: options.glass, signal: app.previewing || app.phase == .starting || app.phase == .listening)
     }
 
     private func present() {
@@ -479,7 +480,29 @@ import SwiftUI
         guard !app.setupReady else { throw Problem("Missing insertion access ignored.") }
         app.update(\.output, Destination.review)
         guard app.setupReady else { throw Problem("Review incorrectly requires Accessibility.") }
-        app.finishSetup()
+        app.beginSetup(.output)
+        app.update(\.output, Destination.both)
+        app.setupNext(1)
+        guard app.setupStep == .accessibility else { throw Problem("Typing skipped Accessibility.") }
+        app.setupNext(1)
+        guard app.setupStep == .accessibility else { throw Problem("Advanced without permission.") }
+        app.setupNext(-1)
+        app.update(\.output, Destination.review)
+        app.setupNext(1)
+        guard app.setupStep == .hotkey else { throw Problem("Review asked for typing permission.") }
+        app.setupNext(1)
+        guard app.loginSelected, app.loginStatus == .notRegistered else { throw Problem("Premature login registration.") }
+        app.chooseLogin(false)
+        guard !app.loginSelected, app.loginStatus == .notRegistered else { throw Problem("Login draft failed.") }
+        app.chooseLogin(true)
+        app.page = .dictate
+        guard app.loginStatus == .notRegistered, app.loginDraft == nil else { throw Problem("Skip registered login.") }
+        app.beginSetup(.test)
+        app.finishSetup(confirmLogin: true)
+        guard app.loginStatus == .enabled else { throw Problem("Isolated registration missing.") }
+        app.chooseLogin(false)
+        guard app.loginStatus == .notRegistered else { throw Problem("Could not disable login.") }
+        print("PASS · destination first, conditional Accessibility, isolated login draft, skip, finish and off")
         guard app.settings.setupCompleted == true, app.page == .dictate, app.settings.setupVersion == app.setupVersion,
               app.requiredSetup == nil else { throw Problem("Setup did not finish.") }
         app.update(\.setupVersion, Optional("previous"))
@@ -489,7 +512,7 @@ import SwiftUI
         guard !app.canRecord, app.requiredSetup == .microphone else { throw Problem("Missing microphone used a fallback.") }
         app.update(\.microphoneUID, Optional("studio"))
         guard app.microphoneReady, !app.diagnosticSummary.contains("Studio USB") else { throw Problem("Microphone selection invalid.") }
-        for step in SetupStep.allCases.dropFirst() {
+        for step in SetupStep.steps.dropFirst() {
             app.setupNext(1)
             guard app.setupStep == step && app.idle else { throw Problem("Setup step out of order.") }
         }
@@ -515,8 +538,23 @@ import SwiftUI
               statusButton?.image != nil, statusButton?.isHidden == false else {
             throw Problem("Dock or status item configuration is missing.")
         }
+        app.chooseSimpleKey(Shortcut.rightCommand)
+        guard app.scope == .local, app.chord == "Right Command", app.settings.activation == .toggle,
+              Shortcut.capture(code: 49, flags: [.option], characters: " ") == Shortcut.optionSpace else {
+            throw Problem("Shortcut preset failed.")
+        }
+        // The fixture deliberately rejects Carbon registration. Exercise
+        // that failure and require the working modifier to be reconnected.
+        app.chooseSimpleKey(Shortcut.optionSpace)
+        guard !app.error.isEmpty, app.scope == .local, app.chord == "Right Command",
+              try app.store.load(Settings.self, "settings.json")?.chosenShortcut == Shortcut.rightCommand else {
+            throw Problem("Unavailable global key replaced a working modifier.")
+        }
+        app.update(\.shortcutEnabled, false)
         app.update(\.customShortcut, Shortcut.rightOption)
         app.update(\.useCustomShortcut, true)
+        guard app.chord == "Right Option" else { throw Problem("Wrong development key.") }
+        print("PASS · Option Space mapping, registration refusal preserves Right Command, restored Right Option")
         @discardableResult func capture(_ name: String) async throws -> NSBitmapImageRep {
             try await Task.sleep(for: .milliseconds(90))
             view.layoutSubtreeIfNeeded()
@@ -560,23 +598,21 @@ import SwiftUI
         print("PASS · Luma on first launch and all 13 sound choices persisted in the app without starting capture")
         app.preferences = .recording
         try await Task.sleep(for: .milliseconds(100))
-        // Locate Stop in the actual Settings illustration, separately from
-        // panel geometry. A stale or missing illustration must fail even if
-        // the controller persisted the correct choice.
+        // The map is to scale. Locate the small red Stop mark on the
+        // test-owned surface, independent of the actual panel coordinates.
         func illustrationStop(_ image: NSBitmapImageRep) throws -> CGPoint {
             let scale = CGFloat(image.pixelsWide) / view.bounds.width
-            let step = max(1, Int(scale))
             var red = CGRect.null
-            for y in stride(from: 0, to: image.pixelsHigh, by: step) {
-                for x in stride(from: image.pixelsWide / 3, to: image.pixelsWide, by: step) {
+            for y in stride(from: Int(135 * scale), to: Int(385 * scale), by: 1) {
+                for x in stride(from: Int(190 * scale), to: Int(630 * scale), by: 1) {
                     guard let c = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
-                          c.redComponent > 0.72, c.redComponent - c.greenComponent > 0.43,
-                          abs(c.blueComponent - c.greenComponent) < 0.12 else { continue }
-                    red = red.union(CGRect(x: x, y: y, width: step, height: step))
+                          c.redComponent > 0.5, c.redComponent - c.greenComponent > 0.29,
+                          abs(c.blueComponent - c.greenComponent) < 0.15 else { continue }
+                    red = red.union(CGRect(x: x, y: y, width: 1, height: 1))
                 }
             }
-            guard abs(red.width / scale - 20) <= 2, abs(red.height / scale - 20) <= 2 else {
-                throw Problem("Missing or duplicated Stop in the Settings diagram: \(red).")
+            guard !red.isNull, red.width / scale < 11, red.height / scale < 11 else {
+                throw Problem("Missing or duplicated Stop in the Settings map: \(red).")
             }
             return CGPoint(x: red.midX / scale, y: view.bounds.height - red.midY / scale)
         }
@@ -606,39 +642,123 @@ import SwiftUI
         var across = IndicatorOptions()
         across.placement = .sides
         let sideLayout = screen.indicatorLayout(across, message: false)
+        let scale = min(180 / screen.frame.height, 380 / screen.frame.width)
         let rise = sideLayout.hasSides ? (sideLayout.frame.height + 34) / 2 : 0
-        guard abs(sides.x - drop.x - sideLayout.extensionWidth) <= 1,
-              abs(sides.y - drop.y - rise) <= 1 else { throw Problem("Incorrect side placement in Settings.") }
-        print("PASS · Settings Stop centers in points", drop, sides, bottom, custom)
-        if CommandLine.arguments.contains("--check-window") {
-            // Only send events to this test instance's own window. The
-            // system pointer, user's profile and other apps are untouched.
-            present()
-            try await Task.sleep(for: .milliseconds(230))
-            let before = display.layout.frame
-            for (i, type) in [NSEvent.EventType.leftMouseDown, .leftMouseDragged, .leftMouseDragged, .leftMouseUp].enumerated() {
-                let d = CGFloat(min(i, 2))
-                let position = CGPoint(x: custom.x - 86 - 46 * d, y: custom.y + 8 * d)
-                guard let event = NSEvent.mouseEvent(with: type, location: position, modifierFlags: [],
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: i, clickCount: 1, pressure: 1) else { throw Problem("No drag event.") }
-                window.sendEvent(event)
-                try await Task.sleep(for: .milliseconds(40))
+        guard abs(sides.x - drop.x - sideLayout.extensionWidth * scale) <= 1.5,
+              abs(sides.y - drop.y - rise * scale) <= 1.5 else { throw Problem("Incorrect side placement in Settings.") }
+        print("PASS · proportional Settings map", drop, sides, bottom, custom)
+        func dragEvent(_ type: NSEvent.EventType, _ point: CGPoint) throws -> NSEvent {
+            guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: badge.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1) else { throw Problem("No drag event.") }
+            return event
+        }
+        if CommandLine.arguments.contains("--check-panel") {
+            let initial = display.layout.frame
+            let animated = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            for choice in [IndicatorPlacement.bottom, .custom] {
+                app.choosePlacement(choice)
+                motion.show(badge, at: display.layout, animated: true, floating: true, signal: true)
+                guard badge.isVisible && !badge.isKeyWindow, motion.glowing == animated else {
+                    throw Problem("Floating cue or focus changed.")
+                }
+                var levels = [Float]()
+                for _ in 0..<21 {
+                    try await Task.sleep(for: .milliseconds(16))
+                    if let alpha = motion.floatOpacity { levels.append(alpha) }
+                }
+                let intermediate = levels.filter { $0 > 0.001 && $0 < 0.999 }
+                guard !animated || (intermediate.count >= 5 && (levels.last ?? 0) >= 0.999 &&
+                    zip(levels, levels.dropFirst()).allSatisfy({ $0 <= $1 + 0.005 })) else {
+                    throw Problem("Floating transition failed: \(levels)")
+                }
+                print("PASS ·", choice.rawValue, "opening opacity steps", intermediate.count)
+                if choice == .bottom {
+                    motion.hide(badge, animated: true)
+                    try await Task.sleep(for: .milliseconds(300))
+                    guard !badge.isVisible else { throw Problem("Bottom preview did not close.") }
+                }
             }
+            guard let content = badge.contentView,
+                  let handle = content.hitTest(CGPoint(x: 80, y: 14)) as? Grip,
+                  !(content.hitTest(CGPoint(x: 197, y: 17)) is Grip) else {
+                throw Problem("Custom indicator drag handle missing or covers Stop.")
+            }
+            handle.mouseDown(with: try dragEvent(.leftMouseDown, CGPoint(x: 80, y: 14)))
+            handle.mouseDragged(with: try dragEvent(.leftMouseDragged, CGPoint(x: -12, y: 30)))
+            handle.mouseUp(with: try dragEvent(.leftMouseUp, CGPoint(x: 80, y: 14)))
             let moved = try illustrationStop(try await capture("Position-Moved"))
-            guard abs(moved.x - custom.x + 92) <= 1, abs(moved.y - custom.y - 16) <= 1,
+            guard abs(moved.x - custom.x + 92 * scale) <= 1.5, abs(moved.y - custom.y - 16 * scale) <= 1.5,
                   let stored = try app.store.load(Settings.self, "settings.json"),
                   stored.badge == app.settings.badge, stored.badge.x < 0.5, stored.badge.y > 0.5,
-                  display.layout.frame.minX < before.minX, display.layout.frame.minY > before.minY,
+                  badge.frame == initial.offsetBy(dx: -92, dy: 16),
                   badge.frame == screen.indicatorLayout(stored.badge, message: false).frame else {
-                throw Problem("Dragged illustration did not update the real panel: \(custom) to \(moved).")
+                throw Problem("The real panel and map disagree after drag: \(custom) to \(moved), \(initial) to \(badge.frame).")
             }
+            motion.hide(badge, animated: true)
+            try await Task.sleep(for: .milliseconds(280))
             app.choosePlacement(.sides)
             app.choosePlacement(.custom)
             guard app.settings.badge == stored.badge else { throw Problem("Lost custom position on reselection.") }
-            print("PASS · Settings drag moved the diagram and panel together and survived save and reselection")
-            window.orderOut(nil)
+            print("PASS · desktop panel drag, Stop exclusion, map, saved position and reselection")
         }
+        if sideLayout.hasSides {
+            app.choosePlacement(.sides)
+            let saved = app.settings.badge
+            let show = CommandLine.arguments.contains("--check-panel")
+            if show { motion.show(badge, at: display.layout, animated: false) }
+            for choice in SideBalance.allCases {
+                app.compareSides(choice)
+                try await Task.sleep(for: .milliseconds(110))
+                guard app.idle, app.previewing, app.sideBalance == choice, display.balance == choice,
+                      display.layout == sideLayout, badge.frame == sideLayout.frame, !badge.isKeyWindow,
+                      let content = badge.contentView, let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds)
+                else { throw Problem("Comparison panel did not update.") }
+                content.cacheDisplay(in: content.bounds, to: bitmap)
+                let scale = CGFloat(bitmap.pixelsWide) / content.bounds.width
+                let inset = Int((sideLayout.extensionWidth * scale).rounded())
+                var stop = CGRect.null
+                var leftInk = CGRect.null
+                var rightInk = CGRect.null
+                for y in 0..<bitmap.pixelsHigh {
+                    for x in 0..<bitmap.pixelsWide {
+                        guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                        if x >= inset && x < bitmap.pixelsWide - inset {
+                            guard c.alphaComponent > 0.99 && max(c.redComponent,c.greenComponent,c.blueComponent) < 0.01
+                            else { throw Problem("A comparison covers the camera.") }
+                        }
+                        let pixel = CGRect(x: x, y: y, width: 1, height: 1)
+                        if c.redComponent > 0.8 && c.greenComponent < 0.45 { stop = stop.union(pixel) }
+                        if c.alphaComponent > 0.7 && min(c.redComponent, c.greenComponent, c.blueComponent) > 0.65 {
+                            if x < inset { leftInk = leftInk.union(pixel) }
+                            else if CGFloat(x) / scale < content.bounds.width - 36 { rightInk = rightInk.union(pixel) }
+                        }
+                    }
+                }
+                guard !stop.isNull, abs(stop.midX / scale - (content.bounds.width - 23)) < 1,
+                      abs(stop.midY / scale - content.bounds.midY) < 1, !leftInk.isNull,
+                      rightInk.isNull == (choice == .cluster),
+                      (leftInk.width / scale > 40) == (choice == .paired || choice == .cluster),
+                      app.settings.badge == saved, try app.store.load(Settings.self, "settings.json")?.badge == saved
+                else { throw Problem("Misplaced comparison \(choice): \(stop) \(leftInk) \(rightInk)") }
+                try bitmap.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent("Balance-" + choice.letter + ".png"))
+                print("PASS · preview", choice.letter, "camera clear, Stop centered, occupied widths", leftInk.width / scale, rightInk.width / scale)
+            }
+            app.preview(false)
+            app.preview(true)
+            guard app.sideBalance == nil, display.balance == nil else { throw Problem("Preview selection escaped comparison.") }
+        }
+        app.update(\.badge.glass, 0.85)
+        for choice in IndicatorPlacement.allCases {
+            app.choosePlacement(choice)
+            try await Task.sleep(for: .milliseconds(60))
+            guard display.options.glass == 0.85, badge.frame == display.layout.frame,
+                  try app.store.load(Settings.self, "settings.json")?.badge.glass == 0.85 else {
+                throw Problem("Glass setting lost across positions.")
+            }
+        }
+        app.update(\.badge.glass, 0.0)
+        print("PASS · shared glass preference retained on all four panels")
         app.preview(false)
         app.update(\.badge.placement, IndicatorPlacement.drop)
         print("PASS · all four position actions, live frames, saved settings and microphone-off previews")
@@ -1145,7 +1265,8 @@ import SwiftUI
             let states = ["Ready", "Listening", "ConfirmCancel", "Transcribing", "Review", "Fallback", "Test", "Setup",
                           "Models", "Cloud", "History", "Starting", "Incomplete", "Copied", "Download",
                           "Editing", "EditFailed", "Dictionary", "Prompts", "Shortcut", "General", "Typed", "Indicator", "Sounds", "Privacy",
-                          "Guide", "GuideOff", "GuideWaiting", "GuideRetry", "GuideTest", "GuideSuccess", "EnableInsertion",
+                          "AccessIntro", "AccessGranted", "LoginSetup", "GooglePrompt", "CloudPrompt",
+                          "CustomIndicator", "SideIndicator", "GlassIndicator", "Comparison", "CustomListening", "Guide", "GuideOff", "GuideWaiting", "GuideRetry", "GuideTest", "GuideSuccess", "EnableInsertion",
                           "ComboSetup", "ComboGuide", "ComboPassed", "ComboWaiting", "MicChoice", "MicMissing",
                           "SetupModel", "TypeOutput", "Hold", "Practice", "Upgrade", "KeyPass", "VoiceReady",
                           "VoiceTyping", "VoiceRecording", "VoiceResult", "VoiceCheck", "VoiceRetry"]
@@ -1158,6 +1279,31 @@ import SwiftUI
                     for state in states {
                         app.renderFixture(state)
                         sync()
+                        if state == "CustomListening" {
+                            try await Task.sleep(for: .milliseconds(80))
+                            guard app.phase == .listening, app.settings.badge.placement == .custom,
+                                  display.options.placement == .custom, app.practice == .off,
+                                  let content = badge.contentView,
+                                  let handle = content.hitTest(CGPoint(x: 84, y: 15)) as? Grip,
+                                  !(content.hitTest(CGPoint(x: 197, y: 17)) is Grip) else {
+                                throw Problem("Recording drag missing. \(app.phase) \(app.practice) \(display.options.placement) \(badge.frame)")
+                            }
+                            // Exercise the same path as a physical drag. The screen from
+                            // the earlier map test may have stale visible bounds after focus changes.
+                            let dragBounds = (badge.screen ?? NSScreen.main)?.visibleFrame ?? .zero
+                            let target = display.layout.frame.offsetBy(dx: 42, dy: 15)
+                            handle.mouseDown(with: try dragEvent(.leftMouseDown, CGPoint(x: 84, y: 15)))
+                            handle.mouseDragged(with: try dragEvent(.leftMouseDragged, CGPoint(x: 126, y: 30)))
+                            guard badge.frame == target else { throw Problem("Drag fell short. \(badge.frame), \(target)") }
+                            handle.mouseUp(with: try dragEvent(.leftMouseUp, CGPoint(x: 84, y: 15)))
+                            print("Drag bounds", screen.visibleFrame, dragBounds, activeScreen?.visibleFrame ?? .zero, app.settings.badge.x, app.settings.badge.y)
+                            let stored = try app.store.load(Settings.self, "settings.json")?.badge
+                            guard app.phase == .listening, display.layout.frame == target, badge.frame == target,
+                                  stored == app.settings.badge else {
+                                throw Problem("Custom drag \(app.phase) expected \(target) got \(display.layout.frame), panel \(badge.frame) saved \(stored == app.settings.badge) \(app.error)")
+                            }
+                            print("PASS ·", prefix, "custom drag while listening, Stop exclusion, session and saved location")
+                        }
                         if state == "Listening" {
                             for sample in [0.1, 0.4, 0.7, 0.25, 0.6, 0.94, 0.78, 0.3, 0.5, 0.7, 0.45, 0.25, 0.12] {
                                 display.meter(app.time, sample)

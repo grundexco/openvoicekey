@@ -5,12 +5,28 @@ enum Activation: String, CaseIterable {
 }
 
 enum SetupStep: Int, CaseIterable {
-    case microphone, model, output, hotkey, test
+    case microphone, model, output, accessibility, hotkey, test
+    // Permission is an optional part of choosing a destination.
+    static let steps: [Self] = [.microphone, .model, .output, .hotkey, .test]
+    var number: Int { (Self.steps.firstIndex(of: self == .accessibility ? .output : self) ?? 0) + 1 }
+
+    func next(_ direction: Int, output: Destination, allowed: Bool) -> Self? {
+        guard abs(direction) == 1 else { return nil }
+        let needsAccess = output.inserts && !allowed
+        switch (self, direction) {
+        case (.output, 1): return needsAccess ? .accessibility : .hotkey
+        case (.accessibility, 1): return needsAccess ? nil : .hotkey
+        case (.hotkey, -1): return .output
+        default: return Self(rawValue: rawValue + direction)
+        }
+    }
+
     var title: String {
         switch self {
         case .microphone: return "Choose your microphone"
         case .model: return "Choose a speech model"
         case .output: return "Where should your words go?"
+        case .accessibility: return "Allow typing in other apps"
         case .hotkey: return "Choose your hotkey"
         case .test: return "Try dictation"
         }
@@ -21,7 +37,7 @@ enum SetupStep: Int, CaseIterable {
         guard microphone else { return .microphone }
         if settings.setupCompleted != true { return .microphone }
         guard model else { return .model }
-        if settings.output.inserts && !insertion { return .output }
+        if settings.output.inserts && !insertion { return .accessibility }
         if (settings.output.inserts || settings.shortcutEnabled) && !global { return .hotkey }
         return settings.setupVersion == version ? nil : .test
     }

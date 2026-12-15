@@ -184,6 +184,8 @@ final class Shortcut {
     private(set) var scope = ShortcutScope.off
     private var listeningFor: KeyChord?
     static let rightOption = KeyChord(code: UInt32(kVK_RightOption), modifiers: 0, label: "Right Option")
+    static let optionSpace = KeyChord(code: UInt32(kVK_Space), modifiers: UInt32(optionKey), label: "⌥ Space")
+    static let rightCommand = KeyChord(code: UInt32(kVK_RightCommand), modifiers: 0, label: "Right Command")
     static var allowed: Bool { InputMonitoring.allowed }
     private var tap = ModifierTap()
     private var ref: EventHotKeyRef?

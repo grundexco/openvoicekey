@@ -46,7 +46,7 @@ extension MenuIcon {
 
 }
 
-private final class Grip: NSView {
+final class Grip: NSView {
     private var offset = CGPoint.zero
     private var pressedAt = CGPoint.zero
     private var moved = false
@@ -55,16 +55,17 @@ private final class Grip: NSView {
     override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
     override func mouseDown(with event: NSEvent) {
         guard let window else { return }
-        let mouse = NSEvent.mouseLocation
+        let mouse = window.convertPoint(toScreen: event.locationInWindow)
         moved = false
         pressedAt = mouse
         offset = CGPoint(x: mouse.x - window.frame.minX, y: mouse.y - window.frame.minY)
     }
     override func mouseDragged(with event: NSEvent) {
-        let mouse = NSEvent.mouseLocation
+        guard let window else { return }
+        let mouse = window.convertPoint(toScreen: event.locationInWindow)
         guard moved || hypot(mouse.x - pressedAt.x, mouse.y - pressedAt.y) >= 4 else { return }
         moved = true
-        window?.setFrameOrigin(CGPoint(x: mouse.x - offset.x, y: mouse.y - offset.y))
+        window.setFrameOrigin(CGPoint(x: mouse.x - offset.x, y: mouse.y - offset.y))
     }
     override func mouseUp(with event: NSEvent) {
         if moved, let window { drop(window) }
@@ -99,12 +100,26 @@ extension NSScreen {
     }
 }
 
+// Transient development previews only. Never persisted or used for a take.
+enum SideBalance: String, CaseIterable {
+    case original = "Original", paired = "Timer + Stop", cluster = "Mini wave", line = "Fine line"
+    var letter: String {
+        switch self {
+        case .original: return "A"
+        case .paired: return "B"
+        case .cluster: return "C"
+        case .line: return "D"
+        }
+    }
+}
+
 // Keep the final frame visible until the panel has completely retracted.
 // Rendering this model never reads the main window, history or transcript.
 @MainActor final class BadgeDisplay: ObservableObject {
     @Published var options = IndicatorOptions()
     @Published var layout = IndicatorLayout(frame: CGRect(x: 0, y: 0, width: 220, height: 38), overlap: 0)
     @Published var preview = false
+    @Published var balance: SideBalance?
     @Published var practice = false
     @Published var phase = Phase.idle
     @Published var status = ""
@@ -125,6 +140,7 @@ extension NSScreen {
             trace = Array(repeating: 0, count: 13)
         }
         preview = app.previewing
+        balance = preview ? app.sideBalance : nil
         phase = app.phase
         status = app.statusText
         message = app.badgeMessage
@@ -151,13 +167,73 @@ struct BadgeOutline: Shape {
     }
 }
 
+// The compositor blurs content behind this panel without screen capture.
+// Keep the camera footprint opaque even at the glass end of the slider.
+private struct PanelMaterial: NSViewRepresentable {
+    let docked: Bool
+    let layout: IndicatorLayout
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let effect = NSVisualEffectView()
+        effect.blendingMode = .behindWindow
+        effect.state = .active
+        effect.material = .hudWindow
+        return effect
+    }
+    final class Coordinator { var shape: IndicatorLayout?; var docked = false }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {
+        let cache = context.coordinator
+        guard cache.shape?.frame.size != layout.frame.size || cache.docked != docked else { return }
+        cache.shape = layout
+        cache.docked = docked
+        let size = layout.frame.size
+        let radius = layout.radius
+        view.maskImage = NSImage(size: size, flipped: false) { rect in
+            NSColor.white.setFill()
+            var path = rect
+            if docked { path.size.height += radius }
+            NSBezierPath(roundedRect: path, xRadius: radius, yRadius: radius).fill()
+            return true
+        }
+    }
+}
+
+private struct IndicatorSurface: View {
+    let layout: IndicatorLayout
+    let docked: Bool
+    let miniature: Bool
+    let glass: Double
+    @Environment(\.accessibilityReduceTransparency) private var solid
+    var body: some View {
+        let strength = solid ? 0 : glass
+        let shape = BadgeOutline(docked: docked, layout: layout)
+        ZStack(alignment: .top) {
+            if strength > 0 && !miniature {
+                PanelMaterial(docked: docked, layout: layout)
+            }
+            shape.fill(.black.opacity(1 - 0.76 * strength))
+            if strength > 0 {
+                shape.fill(LinearGradient(colors: [.white.opacity(0.13 * strength), .clear, .black.opacity(0.1 * strength)],
+                                          startPoint: .topLeading, endPoint: .bottomTrailing))
+                shape.stroke(.white.opacity(strength * 0.48), lineWidth: 1.4)
+                if layout.hasSides || layout.overlap > 0 {
+                    Rectangle().fill(.black).frame(width: layout.closedSize.width, height: layout.closedSize.height)
+                }
+            }
+        }.allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
 struct RecordingBadge: View {
     let app: Controller
     var miniature = false
     @ObservedObject var display: BadgeDisplay
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var isNotch: Bool { display.options.position == .notch }
-    private var movable: Bool { !miniature && display.options.canDrag(preview: display.preview) }
+    private var movable: Bool {
+        !miniature && !display.practice && display.options.canDrag(preview: display.preview,
+            recording: display.phase == .starting || display.phase == .listening)
+    }
 
     var body: some View {
         let rect = display.layout.controls
@@ -216,7 +292,8 @@ struct RecordingBadge: View {
             .padding(.horizontal, display.layout.hasSides ? 0 : 10)
             .frame(width: rect.width, height: rect.height)
             .padding(.top, display.layout.overlap)
-            .background(BadgeOutline(docked: isNotch, layout: display.layout).fill(.black))
+            .background(IndicatorSurface(layout: display.layout, docked: isNotch,
+                                          miniature: miniature, glass: display.options.glass))
             .colorScheme(.dark)
     }
 
@@ -232,9 +309,13 @@ struct RecordingBadge: View {
                 } else if let message = display.message {
                     Text(message.title)
                 } else if recording || display.phase == .starting {
-                    Text(display.preview ? "0:00" : display.elapsed)
-                        .monospacedDigit().accessibilityLabel("Elapsed time")
-                        .accessibilityValue(display.preview ? "0:00" : display.elapsed)
+                    if display.balance == .paired {
+                        liveLevels
+                    } else if display.balance == .cluster {
+                        HStack(spacing: 6) { liveLevels; sideTime }
+                    } else {
+                        sideTime
+                    }
                 } else {
                     Text(display.status)
                 }
@@ -255,7 +336,9 @@ struct RecordingBadge: View {
                     if display.confirmingCancel {
                         Text("to cancel").font(.system(size: 10, weight: .medium))
                             .accessibilityHidden(true)
-                    } else {
+                    } else if display.balance == .paired {
+                        sideTime.padding(.trailing, 4)
+                    } else if display.balance != .cluster {
                         liveLevels
                     }
                     if recording { stopControl }
@@ -269,16 +352,28 @@ struct RecordingBadge: View {
         }.foregroundStyle(.white)
     }
 
-    private var stopControl: some View {
-        Button {
-            if display.preview { app.preview(false) } else { app.toggle() }
-        } label: {
-            Circle().fill(Color(red: 0.95, green: 0.235, blue: 0.25)).frame(width: 20, height: 20)
-                .overlay(RoundedRectangle(cornerRadius: 1.9).fill(.white).frame(width: 8, height: 8))
-                .frame(width: 26, height: 30).contentShape(Rectangle())
+    private var sideTime: some View {
+        Text(display.preview ? (display.balance == nil ? "0:00" : "0:24") : display.elapsed)
+            .font(.system(size: 12, weight: .medium)).monospacedDigit().accessibilityLabel("Elapsed time")
+            .accessibilityValue(display.preview ? (display.balance == nil ? "0:00" : "0:24") : display.elapsed)
+    }
+
+    private var stopSymbol: some View {
+        Circle().fill(Color(red: 0.95, green: 0.235, blue: 0.25)).frame(width: 20, height: 20)
+            .overlay(RoundedRectangle(cornerRadius: 1.9).fill(.white).frame(width: 8, height: 8))
+            .frame(width: 26, height: 30).contentShape(Rectangle())
+    }
+
+    @ViewBuilder private var stopControl: some View {
+        if miniature {
+            stopSymbol
+        } else {
+            Button {
+                if display.preview { app.preview(false) } else { app.toggle() }
+            } label: { stopSymbol }
+            .help(display.preview ? "End preview" : "Stop and transcribe")
+            .accessibilityLabel(display.preview ? "End preview" : "Stop and transcribe")
         }
-        .help(display.preview ? "End preview" : "Stop and transcribe")
-        .accessibilityLabel(display.preview ? "End preview" : "Stop and transcribe")
     }
 
     // The timer and stop control never move when a level changes.
@@ -336,17 +431,36 @@ struct RecordingBadge: View {
         }
     }
 
-    private func levels(_ values: [Double]) -> some View {
-        // Preserve the center of the waveform on unusually narrow cutouts.
-        let count = display.layout.hasSides || display.layout.controls.width < 190 ? 9 : 13
-        return HStack(spacing: 2) {
-            ForEach(0..<count, id: \.self) { index in
-                let amplitude = values[values.count - count + index]
-                Capsule().fill(Color.white).frame(width: 3, height: 3.5 + amplitude * 16)
+    @ViewBuilder private func levels(_ values: [Double]) -> some View {
+        let balance = display.layout.hasSides ? display.balance : nil
+        if balance == .line {
+            // One continuous line with quiet ends. No second level indicator.
+            Path { path in
+                path.move(to: CGPoint(x: 0, y: 11))
+                for i in 0..<7 {
+                    let x = CGFloat(i * 5)
+                    let height = values[i + 3] * (i.isMultiple(of: 2) ? -10 : 10)
+                    path.addCurve(to: CGPoint(x: x + 5, y: 11),
+                                  control1: CGPoint(x: x + 1.5, y: 11 + height),
+                                  control2: CGPoint(x: x + 3.5, y: 11 + height))
+                }
             }
+            .stroke(.white, style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+            .frame(width: 35, height: 22).padding(.trailing, 3).accessibilityHidden(true)
+        } else {
+            let compact = balance == .cluster
+            let count = compact ? 5 : balance == .paired ? 11 :
+                (display.layout.hasSides || display.layout.controls.width < 190 ? 9 : 13)
+            HStack(spacing: 2) {
+                ForEach(0..<count, id: \.self) { index in
+                    let amplitude = values[values.count - count + index]
+                    Capsule().fill(Color.white).frame(width: compact ? 2 : 3,
+                        height: compact ? 2.5 + amplitude * 12 : 3.5 + amplitude * 16)
+                }
+            }
+            .frame(height: 22)
+            .accessibilityHidden(true)
         }
-        .frame(height: 22)
-        .accessibilityHidden(true)
     }
 
     private func close(_ name: String, action: @escaping () -> Void) -> some View {
@@ -370,6 +484,11 @@ struct RecordingBadge: View {
     private let controls = "controls"
     private(set) var shown = false
     private var lastAnimated = false
+    private var floating = false
+    private var signaling = false
+    private let rim = CAShapeLayer()
+    private let pop = "float"
+    private let pulse = "pulse"
     private var overlap: CGFloat = 0
 
     func host(_ badge: RecordingBadge) -> NSView {
@@ -398,6 +517,9 @@ struct RecordingBadge: View {
 
     private func reset() {
         backing.removeFromSuperlayer()
+        rim.removeAllAnimations()
+        rim.removeFromSuperlayer()
+        surface?.layer?.removeAnimation(forKey: pop)
         aperture.removeAnimation(forKey: reveal)
         surface?.layer?.removeAnimation(forKey: controls)
         surface?.layer?.opacity = 1
@@ -459,6 +581,69 @@ struct RecordingBadge: View {
         return growth
     }
 
+    // Scale around the center without moving the NSPanel or the Stop target.
+    private func floatIn(_ entering: Bool, reversing: Bool) {
+        guard let layer = surface?.layer else { return }
+        let duration = entering ? 0.235 : 0.15
+        let scale: CGFloat = 0.935
+        let tx = (0.5 - layer.anchorPoint.x) * layer.bounds.width * (1 - scale)
+        let ty = (0.5 - layer.anchorPoint.y) * layer.bounds.height * (1 - scale)
+        let small = CATransform3DScale(CATransform3DMakeTranslation(tx, ty, 0), scale, scale, 1)
+        let current = layer.presentation()
+        let zoom = CABasicAnimation(keyPath: "transform")
+        let closed = entering ? small : CATransform3DIdentity
+        zoom.fromValue = NSValue(caTransform3D: (reversing ? current?.transform : nil) ?? closed)
+        zoom.toValue = NSValue(caTransform3D: entering ? CATransform3DIdentity : small)
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = (reversing ? current?.opacity : nil) ?? (entering ? Float(0) : Float(1))
+        fade.toValue = entering ? 1 : 0
+        let group = CAAnimationGroup()
+        group.animations = [zoom, fade]
+        group.duration = duration
+        zoom.duration = duration
+        fade.duration = duration
+        group.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil)
+        group.timingFunction = CAMediaTimingFunction(controlPoints: 0.20, 0.75, 0.24, 1)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.opacity = entering ? 1 : 0
+        layer.add(group, forKey: pop)
+        CATransaction.commit()
+        CATransaction.flush()
+    }
+
+    // A single short outline follows the start cue. Meter and timer updates
+    // never restart it, and Reduce Motion suppresses it completely.
+    private func glow(_ layout: IndicatorLayout) {
+        guard let layer = surface?.layer else { return }
+        var rect = layer.bounds.insetBy(dx: 0.8, dy: 0.8)
+        if !floating { rect.size.height += layout.radius }
+        let path = CGPath(roundedRect: rect, cornerWidth: layout.radius, cornerHeight: layout.radius, transform: nil)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        rim.path = path
+        rim.frame = layer.bounds
+        rim.opacity = 0
+        rim.fillColor = nil
+        rim.strokeColor = NSColor(srgbRed: 1, green: 0.82, blue: 0.63, alpha: 1).cgColor
+        rim.lineWidth = 1.4
+        rim.shadowColor = rim.strokeColor
+        rim.shadowRadius = 3
+        rim.shadowOpacity = 0.85
+        rim.shadowOffset = .zero
+        rim.contentsScale = layer.contentsScale
+        layer.addSublayer(rim)
+        let light = CAKeyframeAnimation(keyPath: "opacity")
+        light.values = [0, 0.46, 0.15, 0]
+        light.keyTimes = [0, 0.32, 0.65, 1]
+        light.duration = 0.54
+        light.beginTime = rim.convertTime(CACurrentMediaTime(), from: nil)
+        rim.add(light, forKey: pulse)
+        CATransaction.commit()
+    }
+    var floatOpacity: Float? { surface?.layer?.presentation()?.opacity }
+    var glowing: Bool { rim.animation(forKey: pulse) != nil }
+
     // Measure the active control area, including when reversing.
     var visibleWidth: CGFloat? { aperture.presentation()?.bounds.width }
     var visibleHeight: CGFloat? { aperture.presentation().map { $0.bounds.height - overlap } }
@@ -466,20 +651,28 @@ struct RecordingBadge: View {
         guard let crop = surface?.superview, !crop.isFlipped, crop.layer?.mask === aperture else { return false }
         return aperture.anchorPoint.y == 1 && aperture.position.y == crop.bounds.height
     }
-    var animating: Bool { aperture.animation(forKey: reveal) != nil }
+    var animating: Bool { aperture.animation(forKey: reveal) != nil || surface?.layer?.animation(forKey: pop) != nil }
 
-    @discardableResult func show(_ panel: NSPanel, at layout: IndicatorLayout, animated: Bool, present: Bool = true) -> CABasicAnimation? {
+    @discardableResult func show(_ panel: NSPanel, at layout: IndicatorLayout, animated: Bool, present: Bool = true,
+        floating isFloating: Bool = false, glass: Double = 0, signal: Bool = false) -> CABasicAnimation? {
         let frame = layout.frame
         let returning = retirement != nil
         retirement?.cancel()
         retirement = nil
-        let moved = panel.frame != frame || overlap != layout.overlap || closedSize != layout.closedSize
+        let moved = panel.frame != frame || overlap != layout.overlap || closedSize != layout.closedSize || floating != isFloating
+        floating = isFloating
+        let firstSignal = signal && !signaling
+        signaling = signal
+        backing.isHidden = glass > 0 && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
         overlap = layout.overlap
         closedSize = layout.closedSize
         if moved { panel.setFrame(frame, display: false) }
         let shouldAnimate = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         panel.ignoresMouseEvents = false
-        if shown && (!present || panel.isVisible) && !moved && lastAnimated == shouldAnimate { return nil }
+        if shown && (!present || panel.isVisible) && !moved && lastAnimated == shouldAnimate {
+            if firstSignal && shouldAnimate { glow(layout) }
+            return nil
+        }
         let starting = !shown || (present && !panel.isVisible) || (moved && lastAnimated != shouldAnimate)
         shown = true
         lastAnimated = shouldAnimate
@@ -487,7 +680,8 @@ struct RecordingBadge: View {
         CATransaction.setDisableActions(true)
         if !returning || !shouldAnimate || moved {
             reset()
-            if shouldAnimate {
+            if floating && shouldAnimate && starting { surface?.layer?.opacity = 0 }
+            if !floating && shouldAnimate {
                 aperture.cornerRadius = layout.radius
                 prepare(frame, closed: starting)
             }
@@ -499,20 +693,26 @@ struct RecordingBadge: View {
         // Commit a closed mask before starting the clock. Ordering a cold
         // window can take an unpredictable amount of time on its first frame.
         CATransaction.flush()
-        if starting && shouldAnimate { return animate(height: frame.height, entering: true) }
+        if shouldAnimate && firstSignal { glow(layout) }
+        if starting && shouldAnimate {
+            if floating { floatIn(true, reversing: returning && !moved) }
+            else { return animate(height: frame.height, entering: true) }
+        }
         return nil
     }
 
     func hide(_ panel: NSPanel, animated: Bool) {
         guard shown else { return }
         shown = false
+        signaling = false
         panel.ignoresMouseEvents = true
         guard animated, lastAnimated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             panel.orderOut(nil)
             reset()
             return
         }
-        animate(height: panel.frame.height, entering: false)
+        if floating { floatIn(false, reversing: true) }
+        else { animate(height: panel.frame.height, entering: false) }
         retirement = Task { [weak self, weak panel] in
             do { try await Task.sleep(for: .milliseconds(245)) } catch { return }
             guard let self, !self.shown else { return }
