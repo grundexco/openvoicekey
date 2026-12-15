@@ -79,6 +79,12 @@ import SwiftUI
                             try FileManager.default.removeItem(at: root)
                             exit(0)
                         }
+                        if CommandLine.arguments.contains("--download-pair") {
+                            try await app.checkLivePair()
+                            await app.shutdown()
+                            try FileManager.default.removeItem(at: root)
+                            exit(0)
+                        }
                         if CommandLine.arguments.contains("--download-turbo") {
                             try await app.checkModelTransfer(live: true)
                             await app.shutdown()
@@ -87,7 +93,6 @@ import SwiftUI
                         }
                         let transferFixture = try Controller(store: Store(root.appendingPathComponent("Transfer")), bundled: bundled, testing: true)
                         try await transferFixture.checkModelTransfer(live: false)
-                        await transferFixture.shutdown()
                         try await selfTest()
                         await app.shutdown()
                         print("PASS · app entry, shortcut capture, waveform layouts, isolated clipboards, local recognizer, dictionary and history")
@@ -148,7 +153,7 @@ import SwiftUI
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if app.settings.onClose == .quit {
-            guard app.idle, app.busyID == nil else {
+            guard app.idle, !app.transfersBusy else {
                 app.notice = "Finish or cancel the current task before quitting."
                 return false
             }
@@ -218,7 +223,7 @@ import SwiftUI
         timer?.invalidate()
         permissionTimer?.invalidate()
         app?.spelling.clear()
-        app?.cancelDownload()
+        app?.cancelTransfers()
         app?.cancel(silent: true)
         app?.shortcut.disable()
         TemporaryPaste.finish()
@@ -355,9 +360,10 @@ import SwiftUI
                 row.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
             }
         }
-        if let model = app.downloading {
-            item(model.title + " · " + app.progressLabel, #selector(models), "arrow.down.circle")
-        } else if let failed = app.failedModel {
+        for job in app.downloads.active {
+            item(job.model.title + " · " + job.label, #selector(models), "arrow.down.circle")
+        }
+        for failed in app.failedModels {
             item(failed.title + " · Retry download…", #selector(models), "exclamationmark.circle")
         }
         if app.page == .shortcutGuide {
@@ -1405,7 +1411,7 @@ import SwiftUI
               !menu.items.contains(where: { $0.action == #selector(copyRecent(_:)) }) else { throw Problem("Couldn’t clear test history.") }
         if CommandLine.arguments.contains("--render-states") {
             let states = ["Ready", "Listening", "ConfirmCancel", "Transcribing", "Review", "Fallback", "Test", "Setup",
-                          "SetupConnecting", "SetupTransfer", "SetupVerify", "SetupRetry", "PendingModel",
+                          "SetupConnecting", "SetupTransfer", "SetupVerify", "SetupRetry", "PendingModel", "SetupPair", "DownloadPair", "DownloadPartial",
                           "Models", "Cloud", "History", "Starting", "Incomplete", "Copied", "Download",
                           "Editing", "EditFailed", "Dictionary", "Prompts", "Shortcut", "General", "Typed", "Indicator", "Sounds", "Privacy",
                           "AccessIntro", "AccessGranted", "LoginSetup", "GooglePrompt", "CloudPrompt",
@@ -1423,6 +1429,16 @@ import SwiftUI
                     for state in states {
                         app.renderFixture(state)
                         sync()
+                        if state == "DownloadPair" || state == "DownloadPartial" {
+                            menuNeedsUpdate(menu)
+                            let expected = state == "DownloadPair" ? "Tiny · Downloading · 84%" : "Tiny · Retry download…"
+                            for label in [expected, "Turbo · Downloading · 37%"] {
+                                guard menu.items.filter({ $0.title == label && $0.action == #selector(models) }).count == 1 else {
+                                    throw Problem("Missing or duplicated model action in the menu bar: " + label)
+                                }
+                            }
+                            print("PASS ·", prefix + state, "independent model actions in menu bar")
+                        }
                         if state.hasPrefix("Custom") && state != "CustomIndicator" {
                             try await Task.sleep(for: .milliseconds(80))
                             let currentPhase = app.phase

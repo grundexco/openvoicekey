@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.18.0 · Build 27 · Unreleased Mac rehearsal
+
+- Download two local models together. Check either from the menu bar and cancel or retry independently. Use the first ready model while waiting for a larger one. Preserve explicit model choices and never switch mid-take.
+- Restore the native Accessibility request from Setup. Keep the Settings link and drag fallback. Add a targeted registration check for the installed copy. The existing System Settings row still needs visual verification.
+
 ## 0.17.0 · Build 26 · Unreleased Mac rehearsal
 
 - Start a model download and continue Setup. Show connection, progress, verification, retry and cancellation. Keep a working local model available during download and finish the current take before switching.

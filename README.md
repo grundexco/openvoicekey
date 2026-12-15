@@ -16,7 +16,7 @@ offline with Whisper or bring your own OpenAI or Google API key.
 ## Get started
 
 The Mac preview requires macOS 14 or later on Apple silicon.
-The download above is 0.4.0. This checkout is 0.17.0 (build 26), a local rehearsal for 1.0. See [known limitations and recovery](docs/RELEASE.md).
+The download above is 0.4.0. This checkout is 0.18.0 (build 27), a local rehearsal for 1.0. See [known limitations and recovery](docs/RELEASE.md).
 The ZIP is ad hoc signed and has no Apple notarization. macOS may prevent a
 downloaded build from opening. You can also build it locally with the steps below.
 
@@ -34,7 +34,7 @@ Settings.
    multilingual model for other languages. **Other providers…** opens Models.
 3. Choose **Type in the active app**, **Type and copy**, **Copy to clipboard**,
    **Review here** or **Second clipboard**. Only the two typing choices need
-   Accessibility. If asked, click **Open Accessibility** and turn on
+   Accessibility. If asked, click **Allow Accessibility…** and turn on
    OpenVoiceKey. If it’s missing, drag the app icon from Setup into the list.
    Use **Back** to choose a different destination.
 4. Set your **Hotkey** and enable it. **Toggle** starts and stops with two
@@ -141,7 +141,7 @@ as a start and stop button in either mode.
 ### Use Right Option in other apps
 
 1. If you want automatic insertion, select **Type in the active app** or
-   **Type and copy** in Setup. Choose **Open Accessibility** if asked. That access can also enable modifier keys. If a combination already
+   **Type and copy** in Setup. Choose **Allow Accessibility…** if asked. If macOS skips the prompt, choose **Open Accessibility**. That access can also enable modifier keys. If a combination already
    works, select **Try Right Option…** in Setup. OpenVoiceKey keeps your
    current key until you pass the test and choose **Use Right Option**.
    For review or clipboard output, **OpenVoiceKey → Set Up Input Monitoring…**
@@ -302,6 +302,8 @@ used. With a cloud provider, this sends the current transcript and editing
 instructions to the same provider in a second, potentially billable request to
 [GPT-5 mini](https://developers.openai.com/api/docs/models/gpt-5-mini) or
 [Gemini 3.5 Flash-Lite](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite).
+The transcript can include names or phrases expanded by your dictionary.
+To keep those expansions on your Mac, leave cloud editing off.
 An empty prompt skips the edit. If editing fails, the pre-edit transcript is
 shown for review without automatic insertion or copying. Check important
 dictations before using them.
@@ -327,11 +329,18 @@ your Mac, language, and audio.
 Cloud connectors are experimental. Automated tests use fixture responses only.
 Live service availability, authentication and costs require separate verification.
 
-Select **Download** and continue Setup while the app stays open. Models
-shows connection, progress, verification and retry. A working local model
-stays available until the download verifies and any active take ends. Select
-**Keep using** to stick with it. With no ready model, the hotkey shows
-download status and leaves the microphone off. Quitting cancels a transfer.
+Start up to two downloads and continue Setup. For example, start Turbo and
+then Tiny. Open Models to see progress, cancel or retry each one separately.
+The menu bar shows both downloads.
+
+OpenVoiceKey switches to the last model you requested once it is verified
+and any current take ends. Choose **Use when ready** on the other download
+to change your pick, or **Keep using** to stay with your current model.
+On a fresh install, the first verified model is usable while the other
+downloads. Until then, the hotkey shows progress and the microphone stays
+off. Quitting cancels unfinished downloads.
+
+![Independent controls for two downloads](docs/model-downloads.png)
 
 Local models are free to use. The app downloads the selected weights from
 [Hugging Face](https://huggingface.co/ggerganov/whisper.cpp) and checks their

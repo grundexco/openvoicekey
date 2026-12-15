@@ -615,8 +615,8 @@ struct MainView: View {
             } else if app.page == .prompts {
                 Button { app.page = .models } label: { Label("Models", systemImage: "chevron.left") }
             } else if app.page == .models && app.settings.provider == .local {
-                Button(app.busyID == "catalog" ? "Checking…" : "Check for updates") { app.refresh() }
-                    .disabled(app.busyID != nil || !app.idle)
+                Button(app.checkingCatalog ? "Checking…" : "Check for updates") { app.refresh() }
+                    .disabled(app.transfersBusy || !app.idle)
             }
         }.padding(.horizontal, 28).frame(height: 76)
     }
@@ -725,39 +725,49 @@ struct MainView: View {
     }
 
     @ViewBuilder private var transferFooter: some View {
-        if let model = app.downloading {
+        ForEach(app.downloads.active) { job in
             Divider()
             HStack(spacing: 12) {
                 Image(systemName: "arrow.down.circle").foregroundStyle(accent)
-                Text(model.title).fontWeight(.medium)
-                transferProgress
-                Button("Cancel") { app.cancelDownload() }.disabled(app.progress == 1)
-            }.padding(.horizontal, 24).padding(.vertical, 10)
-        } else if let model = app.failedModel, let reason = app.downloadError {
+                Text(job.model.title).fontWeight(.medium)
+                transferProgress(job)
+                cancelTransfer(job)
+            }.padding(.horizontal, 24).padding(.vertical, 8)
+        }
+        let focus = pendingModel ?? app.settings.localID
+        let failed = app.failedModels.first { $0.id == focus } ?? app.failedModels.first
+        if let model = failed, let reason = app.downloads.errors[model.id] {
             Divider()
             HStack(spacing: 10) {
                 Image(systemName: "exclamationmark.circle").foregroundStyle(accent)
                 Text(model.title + " · " + reason).font(.callout).fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 if app.settings.provider == .local {
-                    Button("Retry") { app.download(model) }.disabled(!app.idle || app.busyID != nil)
+                    Button("Retry") { app.download(model) }.disabled(!app.canDownload)
+                        .accessibilityLabel("Retry " + model.title)
                 }
-                Button { app.clearDownloadError() } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.plain).accessibilityLabel("Dismiss download error")
-            }.padding(.horizontal, 24).padding(.vertical, 10)
+                Button { app.clearDownloadError(model.id) } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.plain).accessibilityLabel("Dismiss download error for " + model.title)
+            }.padding(.horizontal, 24).padding(.vertical, 8)
         }
     }
 
-    private var transferProgress: some View {
+    private func cancelTransfer(_ job: ModelTransfers.Item) -> some View {
+        Button("Cancel") { app.cancelDownload(job.id) }.disabled(job.progress >= 1)
+            .accessibilityLabel("Cancel download of " + job.model.title)
+    }
+
+    private func transferProgress(_ job: ModelTransfers.Item) -> some View {
         HStack(spacing: 10) {
-            if app.progress > 0 && app.progress < 1 {
-                ProgressView(value: app.progress).tint(accent).accessibilityLabel("Model download")
+            if job.progress > 0 && job.progress < 1 {
+                ProgressView(value: job.progress).tint(accent)
             } else {
                 ProgressView().controlSize(.small)
                 Spacer(minLength: 0)
             }
-            Text(app.progressLabel).font(.callout).monospacedDigit().foregroundStyle(theme.secondary).fixedSize()
-        }
+            Text(job.label).font(.callout).monospacedDigit().foregroundStyle(theme.secondary).fixedSize()
+        }.accessibilityElement(children: .ignore)
+            .accessibilityLabel(job.model.title + " download").accessibilityValue(job.label)
     }
 
     private var setupReadyForNext: Bool {
@@ -766,7 +776,7 @@ struct MainView: View {
         case .model:
             let selected = pendingModel ?? app.pendingDownload?.id ?? app.settings.localID
             if app.settings.provider != .local { return app.ready }
-            return (app.ready && selected == app.settings.localID) || selected == app.downloading?.id
+            return (app.ready && selected == app.settings.localID) || app.downloads[selected] != nil
         case .output: return true
         case .accessibility: return hasAccess
         case .hotkey: return !app.settings.output.inserts || app.scope == .global
@@ -943,7 +953,7 @@ struct MainView: View {
         Button {
             pendingModel = model.id
             if app.installed(model) { app.chooseInstalled(model) }
-            else if app.busyID == model.id { app.selectTransfer(model) }
+            else if app.downloads[model.id] != nil { app.selectTransfer(model) }
         } label: {
             HStack(spacing: 11) {
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
@@ -956,7 +966,7 @@ struct MainView: View {
             .background(selected ? theme.selected : .clear, in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).stroke(selected ? accent.opacity(0.75) : theme.rule))
             .contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(app.busyID != nil && !app.installed(model) && app.busyID != model.id)
+        }.buttonStyle(.plain).disabled(!app.canDownload && !app.installed(model) && app.downloads[model.id] == nil)
             .accessibilityLabel(model.title + (model.recommended ? ", recommended. " : ". ") + model.guide + " " + model.size)
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -975,13 +985,13 @@ struct MainView: View {
                     Button("Other providers…") { choosingModel = true; app.page = .models }
                         .buttonStyle(.plain).foregroundStyle(accent)
                     Spacer()
-                    if app.busyID == model.id {
+                    if app.downloads[model.id] != nil {
                         Text("You can continue setup.").font(.callout).foregroundStyle(theme.secondary)
                     } else if app.installed(model) {
                         Label("Ready offline", systemImage: "checkmark.circle").foregroundStyle(theme.secondary)
-                    } else if model != app.failedModel {
+                    } else if app.downloads.errors[model.id] == nil {
                         Button("Download from Hugging Face · " + model.size) { app.download(model) }
-                            .buttonStyle(.borderedProminent).tint(primaryButton).disabled(app.busyID != nil)
+                            .buttonStyle(.borderedProminent).tint(primaryButton).disabled(!app.canDownload)
                     }
                 }.controlSize(.large).frame(minHeight: 32)
             }
@@ -1023,7 +1033,7 @@ struct MainView: View {
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private var accessTitle: String { app.accessRequested ? "Reopen Accessibility" : "Open Accessibility" }
+    private var accessTitle: String { app.accessRequested ? "Open Accessibility" : "Allow Accessibility…" }
 
     @ViewBuilder private var typingPermission: some View {
         if hasAccess {
@@ -1041,8 +1051,8 @@ struct MainView: View {
                             style: StrokeStyle(lineWidth: 1, dash: [4, 4])).allowsHitTesting(false))
                     .help("Drag OpenVoiceKey into the Accessibility list")
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("Turn on OpenVoiceKey in the list.").font(.headline)
-                    Text("If it’s missing, drag this icon into the list first.")
+                    Text("Turn on OpenVoiceKey in System Settings.").font(.headline)
+                    Text("If it’s missing, drag this icon into the Accessibility list.")
                         .foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
                     if app.accessRequested {
                         Button("Show in Finder") { app.revealApplication() }
@@ -1488,24 +1498,36 @@ struct MainView: View {
                             .font(.title2).foregroundStyle(app.installed(model) ? accent : theme.secondary)
                         VStack(alignment: .leading, spacing: 4) {
                             modelDescription(model)
-                            if app.busyID == model.id {
-                                transferProgress
-                            } else if app.failedModel == model, let reason = app.downloadError {
+                            if let job = app.downloads[model.id] {
+                                transferProgress(job)
+                                if app.downloads.active.count > 1 || app.pendingDownload == nil {
+                                    if app.pendingDownload == model {
+                                        Label("Use when ready", systemImage: "checkmark").font(.caption).foregroundStyle(accent)
+                                    } else {
+                                        Button("Use when ready") { app.selectTransfer(model) }
+                                            .buttonStyle(.plain).foregroundStyle(accent).font(.caption)
+                                            .accessibilityLabel("Use " + model.title + " when ready")
+                                    }
+                                }
+                            } else if let reason = app.downloads.errors[model.id] {
                                 Text(reason).foregroundStyle(theme.danger).font(.callout).fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         Spacer(minLength: 3)
                         modelSize(model)
-                        if app.busyID == model.id {
-                            Button("Cancel") { app.cancelDownload() }.disabled(app.progress == 1)
+                        if let job = app.downloads[model.id] {
+                            cancelTransfer(job)
                         } else if app.installed(model) {
                             if app.local == model, app.pendingDownload != nil { Button("Keep using") { app.chooseInstalled(model) } }
                             else if app.local == model { Text("In use").foregroundStyle(theme.secondary) }
                             else { Button("Use") { app.chooseInstalled(model) } }
                             Button { deletingModel = model } label: { Image(systemName: "trash") }.help("Remove model").accessibilityLabel("Remove " + model.title)
-                                .disabled(app.busyID != nil)
+                                .disabled(app.transfersBusy)
                         } else {
-                            Button(app.failedModel == model ? "Retry" : "Download") { app.download(model) }.accessibilityLabel("Download " + model.title).disabled(app.busyID != nil)
+                            let action = app.downloads.errors[model.id] != nil ? "Retry" : "Download"
+                            Button(action) { app.download(model) }.accessibilityLabel(action + " " + model.title)
+                                .disabled(!app.canDownload)
+                                .help(app.downloads.hasCapacity ? action + " " + model.title : "Two downloads in progress")
                         }
                     }.padding(.horizontal, 14).padding(.vertical, 11)
                 }

@@ -137,7 +137,7 @@ enum BadgeMessage: Equatable {
         settings.provider == .local && scope == .global && insertionAllowed && settings.output.inserts
     }
     var canPractice: Bool {
-        page == .setup && setupStep == .test && settings.provider == .local && canRecord && busyID == nil
+        page == .setup && setupStep == .test && settings.provider == .local && canRecord && !checkingCatalog
     }
 
     // A one-shot exercise. No cloud transport, model editor, dictionary hints
@@ -297,7 +297,8 @@ enum BadgeMessage: Equatable {
         }
     }
     private var work: Task<Void, Never>?
-    private var transfer: Task<Void, Never>?
+    private var transferTasks: [String: Task<Void, Never>] = [:]
+    private var catalogTask: Task<Void, Never>?
     private var watch: Task<Void, Never>?
     private var start = Date()
     private var startedWithShortcut = false
@@ -313,9 +314,11 @@ enum BadgeMessage: Equatable {
         shuttingDown = true
         shortcut.disable()
         candidate.disable()
-        cancelDownload()
+        let pending = Array(transferTasks.values)
+        cancelTransfers()
         cancel(silent: true)
-        await transfer?.value
+        for task in pending { await task.value }
+        await catalogTask?.value
         await engine.shutdown()
     }
     @Published var page = Page.dictate {
@@ -362,36 +365,31 @@ enum BadgeMessage: Equatable {
         }
     }
     @Published private(set) var seconds: Double = 0
-    @Published private(set) var busyID: String?
-    @Published private(set) var progress = 0.0
-    @Published private(set) var downloadError: String?
-    @Published private(set) var failedModel: SpeechModel?
-    private var transferToken = UUID()
+    @Published private(set) var checkingCatalog = false
+    @Published private(set) var downloads = ModelTransfers()
     private var activateWhenIdle: SpeechModel?
-    @Published private var selectAfterDownload = false
-    var pendingDownload: SpeechModel? { selectAfterDownload ? downloading : nil }
+    var transfersBusy: Bool { checkingCatalog || !downloads.active.isEmpty }
+    var canDownload: Bool { idle && !checkingCatalog && downloads.hasCapacity && !shuttingDown && settings.provider == .local }
+    var failedModels: [SpeechModel] { catalog.models.filter { downloads.errors[$0.id] != nil } }
+    var pendingDownload: SpeechModel? { downloads.preferred }
     func selectTransfer(_ model: SpeechModel) {
-        if idle, downloading == model { selectAfterDownload = true }
+        guard idle, settings.provider == .local, downloads[model.id] != nil else { return }
+        if !ready { update(\.localID, model.id) }
+        activateWhenIdle = nil
+        downloads.prefer(model.id)
     }
-    var downloading: SpeechModel? { catalog.models.first { $0.id == busyID } }
     var downloadingSelection: Bool {
-        settings.provider == .local && busyID == settings.localID && downloading != nil
-    }
-    var progressLabel: String {
-        if progress == 0 { return "Connecting…" }
-        if progress >= 1 { return "Verifying…" }
-        if progress < 0.01 { return "Downloading · <1%" }
-        return "Downloading · " + String(Int(progress * 100)) + "%"
+        settings.provider == .local && downloads[settings.localID] != nil
     }
     var noLocalModel: Bool { settings.provider == .local && !ready }
     var unavailableLabel: String {
-        if downloadingSelection { return progressLabel }
-        return failedModel?.id == settings.localID ? "Download failed" : "Model needed"
+        if let job = downloads[settings.localID] { return job.label }
+        return downloads.errors[settings.localID] != nil ? "Download failed" : "Model needed"
     }
 
     func chooseInstalled(_ model: SpeechModel) {
         guard idle, installed(model) else { return }
-        selectAfterDownload = false
+        downloads.prefer(nil)
         activateWhenIdle = nil
         update(\.localID, model.id)
     }
@@ -474,6 +472,8 @@ enum BadgeMessage: Equatable {
             } else if CommandLine.arguments.contains("--sounds") {
                 preferences = .sound
                 page = .settings
+            } else if CommandLine.arguments.contains("--models") {
+                page = .models
             } else if CommandLine.arguments.contains("--general") {
                 preferences = .shortcut
                 page = .settings
@@ -559,8 +559,10 @@ enum BadgeMessage: Equatable {
             beginSetup(.accessibility)
             return
         }
-        accessRequested = true
-        privacyPane("Accessibility")
+        InsertionAccess.begin(allowed: insertionAllowed, asked: accessRequested, request: { options in
+            accessRequested = true
+            _ = AXIsProcessTrustedWithOptions(options)
+        }, open: { privacyPane("Accessibility") })
     }
 
     func finishSetup(confirmLogin: Bool = false) {
@@ -730,7 +732,7 @@ enum BadgeMessage: Equatable {
             let checkNow = !settings.autoCheck && next.autoCheck
             if next.provider != settings.provider || next.localID != settings.localID {
                 spelling.clear()
-                selectAfterDownload = false
+                downloads.prefer(nil)
                 activateWhenIdle = nil
                 if badgeMessage?.isModel == true { dismissMessage() }
             }
@@ -1006,73 +1008,84 @@ enum BadgeMessage: Equatable {
     func download(_ model: SpeechModel, install: @escaping Installer = { model, catalog, folder, report in
         try await Library.install(model, from: catalog, in: folder, progress: report)
     }) {
-        guard busyID == nil, idle, !shuttingDown, settings.provider == .local,
-              catalog.models.contains(model), !installed(model) else { return }
-        // Keep the current offline model available until the new one verifies.
-        // First installs select their model immediately so Setup can move on.
+        guard canDownload, catalog.models.contains(model), !installed(model),
+              downloads[model.id] == nil, transferTasks[model.id] == nil else { return }
+        // A working model always stays available while the next one downloads.
         if !ready {
             update(\.localID, model.id)
             guard settings.localID == model.id else { return }
         }
-        selectAfterDownload = true
-        let token = UUID()
-        transferToken = token
-        busyID = model.id
-        progress = 0
+        guard let job = downloads.start(model) else { return }
+        activateWhenIdle = nil
         notice = ""
-        clearDownloadError()
         if badgeMessage?.isModel == true { dismissMessage() }
-        transfer = Task {
-            defer {
-                busyID = nil
-                selectAfterDownload = false
-                transfer = nil
-                if badgeMessage?.isModel == true {
-                    display(.model(ready ? "Model ready" : unavailableLabel))
-                }
-                onChange?()
-            }
+        let manifest = catalog
+        transferTasks[model.id] = Task {
+            var failure: String?
             do {
-                try await install(model, catalog, store.models) { [weak self] part in
-                    Task { @MainActor in self?.updateProgress(part, model: model, token: token) }
+                try Task.checkCancellation()
+                try await install(model, manifest, store.models) { [weak self] part in
+                    Task { @MainActor in self?.updateProgress(part, job: job) }
                 }
                 try Task.checkCancellation()
                 guard installed(model) else { throw Problem("The model file is incomplete.") }
-                if selectAfterDownload {
-                    activateWhenIdle = model
-                    activatePendingModel()
-                }
-                notice = "\(model.title) is ready offline."
             } catch {
-                guard !Task.isCancelled else { return }
-                failedModel = model
-                switch (error as? URLError)?.code {
-                case .notConnectedToInternet, .networkConnectionLost:
-                    downloadError = "Connection lost. Check your internet connection."
-                case .timedOut:
-                    downloadError = "No data for 30 seconds. Try again."
-                default:
-                    downloadError = (error as? Problem)?.message ?? "Download interrupted. Check your connection and disk space."
+                if !Task.isCancelled {
+                    switch (error as? URLError)?.code {
+                    case .notConnectedToInternet, .networkConnectionLost:
+                        failure = "Connection lost. Check your internet connection."
+                    case .timedOut:
+                        failure = "No data for 30 seconds. Try again."
+                    default:
+                        failure = (error as? Problem)?.message ?? "Download interrupted. Check your connection and disk space."
+                    }
                 }
             }
-        }
-    }
-
-    private func updateProgress(_ part: Double, model: SpeechModel, token: UUID) {
-        guard token == transferToken, busyID == model.id, part.isFinite, part > progress else { return }
-        let old = progressLabel
-        progress = min(1, part)
-        if badgeMessage?.isModel == true && downloadingSelection && progressLabel != old {
-            badgeMessage = .model(progressLabel)
+            let selected = downloads.preferredID == model.id
+            downloads.finish(job, error: failure)
+            transferTasks[model.id] = nil
+            guard !shuttingDown else { return }
+            if failure == nil && !Task.isCancelled {
+                if settings.provider == .local && selected {
+                    activateWhenIdle = model
+                    activatePendingModel()
+                } else if noLocalModel && idle {
+                    // Let the first verified model work during a longer first
+                    // install. Keep the user's explicit later request pending.
+                    let preferred = downloads.preferredID
+                    update(\.localID, model.id)
+                    downloads.prefer(preferred)
+                }
+                notice = "\(model.title) is ready offline."
+            } else if selected && noLocalModel, let next = downloads.active.first {
+                selectTransfer(next.model)
+            }
+            if badgeMessage?.isModel == true {
+                display(.model(ready ? "Model ready" : unavailableLabel))
+            }
             onChange?()
         }
     }
 
-    func clearDownloadError() { failedModel = nil; downloadError = nil }
-    func cancelDownload() { transfer?.cancel() }
+    private func updateProgress(_ part: Double, job: ModelTransfers.Item) {
+        let old = downloads[job.id]?.label
+        downloads.report(part, for: job)
+        if badgeMessage?.isModel == true, job.id == settings.localID,
+           let label = downloads[job.id]?.label, label != old {
+            badgeMessage = .model(label)
+            onChange?()
+        }
+    }
+
+    func clearDownloadError(_ id: String) { downloads.dismissError(id) }
+    func cancelDownload(_ id: String) { transferTasks[id]?.cancel() }
+    func cancelTransfers() {
+        catalogTask?.cancel()
+        for task in transferTasks.values { task.cancel() }
+    }
 
     func remove(_ model: SpeechModel) {
-        guard idle, busyID == nil else { return }
+        guard idle, !transfersBusy else { return }
         do {
             try FileManager.default.removeItem(at: store.models.appendingPathComponent(model.filename))
             if model == local { Task { await engine.unload() } }
@@ -1082,10 +1095,10 @@ enum BadgeMessage: Equatable {
     }
 
     func refresh() {
-        guard idle, busyID == nil else { return }
-        busyID = "catalog"
-        transfer = Task {
-            defer { busyID = nil; transfer = nil; onChange?() }
+        guard idle, !transfersBusy else { return }
+        checkingCatalog = true
+        catalogTask = Task {
+            defer { checkingCatalog = false; catalogTask = nil; onChange?() }
             do {
                 let next = try await Library.refresh(current: catalog)
                 try Task.checkCancellation()
@@ -1586,9 +1599,8 @@ extension Controller {
         requestedListening = false
         listenerUnavailable = false
         tryingShortcut = false
-        busyID = nil
-        progress = 0
-        clearDownloadError()
+        downloads = ModelTransfers()
+        checkingCatalog = false
         recovery = nil
         notice = ""
         error = ""
@@ -1663,22 +1675,31 @@ extension Controller {
         case "History":
             history = [demo, Entry(text: "Confirm the rehearsal for Thursday.", model: modelTitle, seconds: 4)]
             page = .history
-        case "SetupConnecting", "SetupTransfer", "SetupVerify", "SetupRetry", "PendingModel":
+        case "SetupConnecting", "SetupTransfer", "SetupVerify", "SetupRetry", "PendingModel", "SetupPair":
             guard let model = catalog.models.last else { return }
             page = state == "PendingModel" ? .dictate : .setup
             setupStep = .model
             settings.localID = model.id
+            let job = downloads.start(model)!
             if state == "SetupRetry" {
-                failedModel = model
-                downloadError = "Connection lost. Check your internet connection."
+                downloads.finish(job, error: "Connection lost. Check your internet connection.")
             } else {
-                busyID = model.id
-                progress = state == "SetupVerify" ? 1 : state == "SetupConnecting" ? 0 : 0.42
+                downloads.report(state == "SetupVerify" ? 1 : state == "SetupConnecting" ? 0 : 0.42, for: job)
+                if state == "SetupPair", let second = downloads.start(catalog.models[1]) {
+                    downloads.report(0.83, for: second)
+                    settings.localID = second.id
+                }
             }
-        case "Models", "Cloud", "Download":
+        case "Models", "Cloud", "Download", "DownloadPair", "DownloadPartial":
             page = .models
             if state == "Cloud" { settings.provider = .openAI }
-            if state == "Download" { busyID = catalog.models.last?.id; progress = 0.37 }
+            if state.hasPrefix("Download"), let job = downloads.start(catalog.models.last!) {
+                downloads.report(0.37, for: job)
+                if state != "Download", let next = downloads.start(catalog.models[1]) {
+                    if state == "DownloadPartial" { downloads.finish(next, error: "Connection lost. Try again.") }
+                    else { downloads.report(0.84, for: next) }
+                }
+            }
         case "Dictionary": page = .dictionary
         case "Prompts", "GooglePrompt", "CloudPrompt":
             page = .prompts
@@ -2355,7 +2376,7 @@ extension Controller {
                 throw URLError(.timedOut)
             }
         }
-        guard downloadingSelection, progressLabel == "Connecting…", !canRecord else { throw Problem("Missing initial transfer state.") }
+        guard downloadingSelection, unavailableLabel == "Connecting…", !canRecord else { throw Problem("Missing initial transfer state.") }
         setupNext(1)
         guard setupStep == .output else { throw Problem("Transfer blocked navigation.") }
         setupNext(-1)
@@ -2373,12 +2394,13 @@ extension Controller {
         var prior = 0.0
         var updates = 0
         var nextMark = 0.0
-        while busyID != nil {
+        while let job = downloads[model.id] {
+            let progress = job.progress
             if progress < prior { throw Problem("Transfer went backwards.") }
             if prior < progress {
                 updates += 1
                 if progress >= nextMark {
-                    print("Transfer", model.title, progressLabel, start.duration(to: .now))
+                    print("Transfer", model.title, job.label, start.duration(to: .now))
                     fflush(stdout)
                     nextMark += 0.1
                 }
@@ -2388,20 +2410,20 @@ extension Controller {
         }
         guard page == .settings, idle, last == nil, updates >= 1 else { throw Problem("Missing background progress.") }
         if live {
-            guard ready, local == model, failedModel == nil, updates > 1 else {
-                throw Problem(downloadError ?? "Missing verified model.")
+            guard ready, local == model, failedModels.isEmpty, updates > 1 else {
+                throw Problem(downloads.errors[model.id] ?? "Missing verified model.")
             }
             try model.verify(store.models.appendingPathComponent(model.filename))
             print("PASS · live download, byte count and SHA-256", model.title, model.bytes, updates, "updates", start.duration(to: .now))
             return
         }
-        guard progress == 0.36, failedModel == model, !canRecord, unavailableLabel == "Download failed" else {
+        guard prior == 0.36, failedModels == [model], !canRecord, unavailableLabel == "Download failed" else {
             throw Problem("Missing timeout or retry state.")
         }
         download(model) { _, _, _, _ in try await Task.sleep(for: .seconds(30)) }
-        cancelDownload()
-        await transfer?.value
-        guard busyID == nil, !ready, failedModel == nil, downloadError == nil else { throw Problem("Bad cancellation state.") }
+        cancelDownload(model.id)
+        await transferTasks[model.id]?.value
+        guard !transfersBusy, !ready, failedModels.isEmpty, downloads.errors.isEmpty else { throw Problem("Bad cancellation state.") }
         print("PASS · navigable Setup, inactive microphone, shortcut status, timeout, retry and cancellation")
         let items = ["first", "second", "third"].map {
             SpeechModel(id: $0, title: $0, detail:"test", bytes: 3,
@@ -2419,16 +2441,126 @@ extension Controller {
         download(items[1], install: install)
         guard ready, local == items[0], pendingDownload == items[1] else { throw Problem("Previous model unavailable.") }
         chooseInstalled(items[0])
-        await transfer?.value
+        await transferTasks[items[1].id]?.value
         guard ready, local == items[0], installed(items[1]) else { throw Problem("Ignored manual model choice.") }
         download(items[2], install: install)
         guard session.begin() != nil else { throw Problem("Could not start synthetic session.") }
-        await transfer?.value
+        await transferTasks[items[2].id]?.value
         guard local == items[0], activateWhenIdle == items[2] else { throw Problem("Changed model during dictation.") }
         session.cancel()
         await Task.yield()
         activatePendingModel()
         guard ready, local == items[2] else { throw Problem("Did not switch model after dictation.") }
         print("PASS · previous model usable, manual choice preserved, automatic switch after active take")
+        let held: Installer = { _, _, _, report in
+            report(0.25)
+            try await Task.sleep(for: .seconds(30))
+        }
+        let remaining = ["large", "tiny", "third-slot", "retry", "late", "fast", "warm", "first-ready", "slow", "quit"].map {
+            SpeechModel(id: $0, title: $0, detail: "test", bytes: items[0].bytes, sha256: items[0].sha256)
+        }
+        catalog = Catalog(version: 1, revision: catalog.revision, models: items + remaining)
+        download(remaining[0], install: held)
+        download(remaining[1], install: install)
+        download(remaining[1], install: held)
+        download(remaining[2], install: install)
+        guard !canDownload, downloads.active.count == 2, transferTasks.count == 2, local == items[2],
+              downloads[remaining[2].id] == nil else { throw Problem("Third transfer or duplicate admitted.") }
+        await transferTasks[remaining[1].id]?.value
+        guard installed(remaining[1]), !installed(remaining[2]), downloads.active.count == 1,
+              local == remaining[1], downloads[remaining[0].id] != nil, canDownload else {
+            throw Problem("Fast second model did not become available.")
+        }
+        selectTransfer(remaining[0])
+        guard pendingDownload == remaining[0], local == remaining[1] else { throw Problem("Cannot prefer remaining download.") }
+        download(remaining[3]) { _,_,_,_ in throw URLError(.notConnectedToInternet) }
+        await transferTasks[remaining[3].id]?.value
+        guard failedModels == [remaining[3]], downloads.active.count == 1 else { throw Problem("Failure took out its peer.") }
+        download(remaining[3], install: install)
+        chooseInstalled(remaining[1])
+        cancelDownload(remaining[0].id)
+        for task in Array(transferTasks.values) { await task.value }
+        guard failedModels.isEmpty, local == remaining[1], installed(remaining[3]), !installed(remaining[0]),
+              !transfersBusy else { throw Problem("Retry, cancel or manual choice crossed jobs.") }
+
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        download(remaining[4]) { item, manifest, folder, report in
+            for await _ in gate { break }
+            try await install(item, manifest, folder, report)
+        }
+        download(remaining[5], install: install)
+        await transferTasks[remaining[5].id]?.value
+        guard local == remaining[5] else { throw Problem("Latest download was not selected.") }
+        release.finish()
+        await transferTasks[remaining[4].id]?.value
+        guard local == remaining[5], installed(remaining[4]) else { throw Problem("Late completion changed the model.") }
+        print("PASS · two transfer limit, duplicate refusal, early use, peer failure, cancel, retry and late completion")
+
+        download(remaining[2], install: install)
+        update(\.provider, Provider.google)
+        await transferTasks[remaining[2].id]?.value
+        guard settings.provider == .google, pendingDownload == nil, installed(remaining[2]) else {
+            throw Problem("Completion overrode a provider change.")
+        }
+        update(\.provider, Provider.local)
+        guard local == remaining[5] else { throw Problem("Local model changed while using another provider.") }
+        print("PASS · remaining download can be preferred and late completion respects provider choice")
+
+        // With no usable model, make the first verified result usable while
+        // preserving the desired model. No access to a live profile or network.
+        update(\.localID, remaining[7].id)
+        let (wait, open) = AsyncStream<Void>.makeStream()
+        download(remaining[7], install: install)
+        download(remaining[8]) { item, manifest, folder, report in
+            for await _ in wait { break }
+            try await install(item, manifest, folder, report)
+        }
+        await transferTasks[remaining[7].id]?.value
+        guard ready, local == remaining[7], pendingDownload == remaining[8] else { throw Problem("First install blocked behind peer.") }
+        guard session.begin() != nil else { throw Problem("Could not start with first installed model.") }
+        open.finish()
+        await transferTasks[remaining[8].id]?.value
+        guard local == remaining[7], activateWhenIdle == remaining[8] else { throw Problem("Switched during first take.") }
+        session.cancel()
+        activatePendingModel()
+        guard local == remaining[8] else { throw Problem("Missed preferred model after first take.") }
+        download(remaining[6], install: held)
+        download(remaining[9], install: held)
+        await shutdown()
+        guard !transfersBusy, transferTasks.isEmpty, downloads.errors.isEmpty else { throw Problem("Quit left downloads active.") }
+        print("PASS · first verified model usable during peer transfer, no mid-take change, quit drains both")
+    }
+
+    func checkLivePair() async throws {
+        guard testing, let tiny = catalog.models.first(where: { $0.id == "tiny" }),
+              let turbo = catalog.models.first(where: { $0.id == "large-v3-turbo-q5_0" }),
+              !installed(tiny), !installed(turbo) else { throw Problem("Expected empty test directory.") }
+        let begin = ContinuousClock.now
+        download(turbo)
+        download(tiny)
+        guard transferTasks.count == 2 else { throw Problem("Expected concurrent installs.") }
+        var overlap = false
+        var reported = 0
+        while let small = downloads[tiny.id] {
+            if let large = downloads[turbo.id], large.progress > 0, small.progress > 0, small.progress < 1 {
+                overlap = true
+                let mark = Int(small.progress * 10)
+                if mark > reported {
+                    reported = mark
+                    print("Tiny", small.label, "Turbo", large.label, begin.duration(to: .now))
+                    fflush(stdout)
+                }
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        guard overlap, ready, local == tiny, installed(tiny), downloads[turbo.id] != nil else {
+            throw Problem("No verified overlapping transfer. " + (downloads.errors[tiny.id] ?? downloads.errors[turbo.id] ?? ""))
+        }
+        try tiny.verify(store.models.appendingPathComponent(tiny.filename))
+        cancelDownload(turbo.id)
+        await transferTasks[turbo.id]?.value
+        let files = try store.fm.contentsOfDirectory(atPath: store.models.path)
+        guard !transfersBusy, ready, files == [tiny.filename], failedModels.isEmpty else { throw Problem("Cancellation left a partial.") }
+        print("PASS · live Turbo and Tiny overlapped. Tiny verified", tiny.bytes, "bytes, Turbo cancelled independently, no partials", begin.duration(to: .now))
     }
 }

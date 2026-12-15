@@ -1,7 +1,42 @@
 import Foundation
 
 @main struct CoreTests {
+    static func transferSlots() {
+        let models = ["tiny","turbo","third"].map {
+            SpeechModel(id: $0, title: $0, detail: "", bytes: 1, sha256: "")
+        }
+        for first in [0, 1] {
+            for choice in [nil, "tiny", "turbo"] as [String?] {
+                for failed in [true, false] {
+                    var state = ModelTransfers()
+                    let jobs = models.prefix(2).map { state.start($0)! }
+                    precondition(!state.hasCapacity && state.start(models[0]) == nil && state.start(models[2]) == nil)
+                    state.prefer(choice)
+                    for v in [0.005, 0.3, .nan, 0.2, .infinity, -1] { state.report(v, for: jobs[first]) }
+                    let a = jobs[first], b = jobs[1-first]
+                    precondition(state[a.id]?.progress == 0.3 && state[b.id]?.label == "Connecting…")
+                    state.finish(a, error: failed ? "Retry" : nil)
+                    precondition(state.preferredID == (choice == b.id ? choice : nil))
+                    precondition(state.hasCapacity && state.start(b.model) == nil)
+                    precondition((state.errors[a.id] != nil) == failed && state.errors[b.id] == nil)
+                    let retry = state.start(a.model)!
+                    state.report(1, for: a)
+                    state.finish(a, error: "Stale")
+                    precondition(state.errors.isEmpty && state[a.id] == retry && state.active.count == 2)
+                    state.report(1.1, for: retry)
+                    precondition(state[a.id]?.label == "Verifying…")
+                    state.finish(b)
+                    precondition(state.preferredID == a.id)
+                    state.finish(retry)
+                    precondition(state.active.isEmpty && state.preferredID == nil)
+                }
+            }
+        }
+        print("PASS · transfer capacity, slot reuse, nonfinite progress, reversed completion, isolated errors and stale callbacks")
+    }
+
     static func main() throws {
+        transferSlots()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let store = try Store(root)

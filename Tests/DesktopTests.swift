@@ -215,6 +215,17 @@ import Foundation
         var requests = 0
         var opens = 0
         for allowed in [true, false] {
+            for asked in [true, false] {
+                requests = 0
+                opens = 0
+                InsertionAccess.begin(allowed: allowed, asked: asked, request: { options in
+                    let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+                    precondition(options as? [String: Bool] == [key: true])
+                    requests += 1
+                }, open: { opens += 1 })
+                precondition(requests == (!allowed && !asked ? 1 : 0))
+                precondition(opens == (!allowed && asked ? 1 : 0))
+            }
             for denied in [true, false] {
                 requests = 0
                 opens = 0

@@ -120,6 +120,17 @@ enum ShortcutScope: String {
     case off = "Off", local = "This window only", global = "All apps"
 }
 
+// macOS associates the native prompt with the requesting process. The
+// prompt is asynchronous, so offer the Settings link on a separate click.
+enum InsertionAccess {
+    static func begin(allowed: Bool, asked: Bool, request: (CFDictionary) -> Void, open: () -> Void) {
+        guard !allowed else { return }
+        if asked { open(); return }
+        let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        request([key: true] as CFDictionary)
+    }
+}
+
 // Ask only for listening, and only from an explicit user action. Existing
 // Accessibility access can already allow a listen-only event tap.
 enum InputMonitoring {

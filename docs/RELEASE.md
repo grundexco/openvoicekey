@@ -1,6 +1,6 @@
 # Mac installation and recovery
 
-**Status · 0.17.0 (26) is a local rehearsal.** The public preview is older. The rehearsal is ad hoc signed. No public distribution or broad editor compatibility claim is approved.
+**Status · 0.18.0 (27) is a local rehearsal.** The public preview is older. The rehearsal is ad hoc signed. No public distribution or broad editor compatibility claim is approved.
 
 ## What changed
 
@@ -12,7 +12,7 @@ Settings → Appearance has one choice of position. Drop down remains the defaul
 
 Choose from eight packs in Settings → Audio. Luma is the default and replaces retired packs. Volume, mute and processing choices carry over. Start + stop previews the pair with the microphone off.
 
-Compare local models by download size in Setup and Models. Start a download and continue Setup while it runs. Check Models to retry an interrupted transfer. An existing model stays available until the replacement verifies and any take finishes. Use the hotkey test for microphone-off feedback below the camera. Try a 20-second local voice sample with an optional typing check. Choose what closing the window does in Setup or Settings → General.
+Compare local models by download size in Setup and Models. Start up to two downloads and continue Setup. Check Models to cancel or retry each one. The last model requested wins even if the first one finishes later. An existing model stays available until the replacement verifies and any take finishes. Use the hotkey test for microphone-off feedback below the camera. Try a 20-second local voice sample with an optional typing check. Choose what closing the window does in Setup or Settings → General.
 
 First launch guides you through microphone, model, destination, hotkey and a microphone-off test. On upgrade, a working configuration gets a short review. Choose Toggle or Hold in General. The menu previews the latest take and up to three previous results. Turn previews off in Settings → Privacy.
 
@@ -32,6 +32,7 @@ Use a single copy at a time. Development and release have separate bundle identi
 
 - **No words appeared.** Look at the destination before pasting again. Paste sent means a command was posted. Verify the actual text, then use Copy latest or Dictate if needed. Keep the cursor or single selection in focus after Stop. A stable highlight in an editable field can be replaced. Changed ranges, secure fields and unverifiable targets are refused. Automatic stop does not choose a destination.
 - **A copy changed while you were waiting.** The new copy takes priority. Review the transcript and copy it manually. When automatic insertion is unsuitable, choose Review or Second clipboard.
+- **Accessibility shows a blank icon or .app suffix.** Finish any takes and downloads. Keep one installed copy at a stable path. Reopen System Settings and check that the switch and the microphone-off test agree. If access is missing, click Allow Accessibility… in Setup to request it from the running app. Open Accessibility takes you to the list if the prompt was previously dismissed. Drag the icon from Setup only if the app is missing. A visual mismatch alone does not mean access is off. Developers can run `bash Scripts/refresh-mac-registration.sh /path/to/OpenVoiceKey.app` on the installed copy after an update. This checks the bundle and refreshes its Launch Services and Spotlight metadata. It cannot alter privacy permissions or force System Settings to redraw a cached entry.
 - **Right Option only works inside the app.** Keep a working chord while running the microphone-off test in Setup. Verify two taps outside the app. If the status and the Settings switch differ, check which copy is running. Check Accessibility separately for insertion. A typed chord while holding Option should never start capture.
 - **The microphone stops or the input disappears.** Check Sound → Input, reconnect the device and try a new take. A cancelled or interrupted recording is not archived. A successfully recognized transcript remains available when optional editing fails.
 - **Model or disk error.** Check available space. Use Models to retry the verified download. Do not remove the only working model before a replacement works. If a profile cannot be read, quit, make a private backup and restore the damaged file from a known-good copy. Do not share the profile with support.
