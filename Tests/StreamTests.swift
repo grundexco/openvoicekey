@@ -119,7 +119,18 @@ import AVFoundation
         }
         let draft = try await lost.finish().0
         guard calls == 2, draft.needsReview, draft.text == "Check the report." else { throw Problem("Provider failure was not isolated.") }
-        print("PASS · offline, levels, timing, two bounded mock uploads after Stop only, partial result held on failure")
+        let blank = TakeRecognizer(engine:engine,settings:cloud,catalog:catalog,directory:models,hint:"")
+        calls = 0
+        for i in 0..<64 { try await blank.consume(phrases[i%50],final:false,transport:stub) }
+        try await blank.consume([],final:true,cloudKey:"fixture") { request in
+            if calls == 0 { return try await stub(request) }
+            calls += 1
+            return (Data(#"{"text":" "}"#.utf8),200)
+        }
+        let incomplete = try await blank.finish().0
+        print("Blank part requests",calls,"review",incomplete.needsReview)
+        guard calls == 2, incomplete.needsReview, incomplete.text == "Check the report." else { throw Problem("Blank part escaped review.") }
+        print("PASS · offline, levels, timing, bounded mock uploads after Stop only, partial results held on failure or blank part")
         await engine.shutdown()
     }
 }

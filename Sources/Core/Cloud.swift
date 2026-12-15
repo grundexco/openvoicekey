@@ -94,12 +94,21 @@ enum Cloud {
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw Problem("Unrecognized cloud response.")
         }
-        if provider == .openAI, let text = json["text"] as? String { return text }
+        func complete(_ value: String) throws -> String {
+            // A successful response can still contain an empty segment.
+            // Stop the paid request chain and hold any prior draft for review.
+            guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw Problem("The provider returned a blank transcript. No retry was made.")
+            }
+            return value
+        }
+        if provider == .openAI, let text = json["text"] as? String { return try complete(text) }
         if provider == .google, json["status"] as? String == "completed", let steps = json["steps"] as? [[String: Any]] {
-            return steps.filter { $0["type"] as? String == "model_output" }
+            let text = steps.filter { $0["type"] as? String == "model_output" }
                 .flatMap { $0["content"] as? [[String: Any]] ?? [] }
                 .filter { $0["type"] as? String == "text" }
                 .compactMap { $0["text"] as? String }.joined(separator: " ")
+            return try complete(text)
         }
         throw Problem("No complete transcript was returned.")
     }

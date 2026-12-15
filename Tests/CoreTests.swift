@@ -111,6 +111,8 @@ import Foundation
         let secondText = try Cloud.result(response, status: 200, provider: .google)
         let firstText = try Cloud.result(Data(#"{"text":"Done"}"#.utf8), status: 200, provider: .openAI)
         precondition(firstText == "Done" && secondText == "Done")
+        precondition((try? Cloud.result(Data(#"{"text":"  "}"#.utf8), status: 200, provider: .openAI)) == nil)
+        precondition((try? Cloud.result(Data(#"{"status":"completed","steps":[]}"#.utf8), status: 200, provider: .google)) == nil)
         precondition((try? Cloud.result(response, status: 401, provider: .google)) == nil)
         precondition((try? Cloud.result(response, status: 429, provider: .openAI)) == nil)
         let window = Spelling.candidates(["Seattle. Maya Maya", "a@b.com 123 lower user.name AB123 @Ada", "CloudKit Root"])
