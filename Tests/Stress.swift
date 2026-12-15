@@ -5,7 +5,7 @@ import CryptoKit
 // payload nonce. Fixed-width radix decoding is the canonical sequence key.
 // See Tests/Stress.md for the alphabet, invariants and replay instructions.
 @main @MainActor struct Stress {
-    static let version = 1
+    static let version = 2
     static let seed = 0x4F564B
     struct Group {
         let name: String, radix: Int, length: Int
@@ -15,7 +15,7 @@ import CryptoKit
             return (0..<length).map { _ in defer { n /= radix }; return n % radix }
         }
     }
-    static let groups = [Group(name:"delivery",radix:25,length:4), Group(name:"session",radix:8,length:6),
+    static let groups = [Group(name:"delivery",radix:29,length:4), Group(name:"session",radix:8,length:6),
                          Group(name:"shortcut",radix:12,length:5), Group(name:"retention",radix:19,length:4),
                          Group(name:"language",radix:16,length:4)]
     enum Route: String { case direct, paste, refused }
@@ -25,19 +25,38 @@ import CryptoKit
         let expected: [Route] = [.direct,.paste,.paste,.refused,.refused,.refused,.refused,
                                  .refused,.refused,.refused,.refused,.refused,.refused,
                                  .refused,.refused,.refused,.refused,.refused,.refused,
-                                 .paste,.direct,.refused,.paste,.refused,.refused]
+                                 .paste,.direct,.refused,.paste,.refused,.refused,
+                                 .direct,.paste,.refused,.refused]
         var document = "", wanted = ""
         for op in actions {
             let cursor = document.utf16.count
             var location = cursor, length = 0
             let role = op == 9 ? "AXButton" : op == 10 || op == 19 ? "AXWebArea" : "AXTextArea"
-            if op == 7 { length = 1 }
+            var selected = ""
+            if op >= 25 {
+                selected = op == 26 ? "🎙️ draft" : "old"
+                length = selected.utf16.count
+                document += selected
+                wanted += selected
+            }
+            let initialLength = length
+            func write(_ value: String) {
+                if op < 25 { document += value }
+                else {
+                    document = (document as NSString).replacingCharacters(
+                        in: NSRange(location: cursor, length: initialLength), with: value)
+                }
+            }
+            if op == 7 { length = -1 }
             if op == 8 { location = -1 }
             let eligible = InsertionTarget.accepts(role: role, subrole: op == 3 ? "AXSecureTextField" : nil,
                 protected: op == 4, disabled: op == 5, editable: op == 6 ? false : op == 10 ? nil : true,
                 selection: CFRange(location: location, length: length))
             var checks = 0, direct = 0, sent = 0
             var pid = 14, window = 1, field = 1, offset = cursor
+            let start = TextPosition(pid: 14, window: "A" as NSString, field: "B" as NSString,
+                                     offset: cursor, length: length)
+            var current = start
             let target = InsertionTarget(matches: {
                 checks += 1
                 if op == 11 { pid = 20 }
@@ -45,29 +64,34 @@ import CryptoKit
                 if op == 13 { field = 2 }
                 if op == 14 { offset += 1 }
                 if op == 15 && checks == 2 { field = 3 }
-                return (eligible || corrupt) && pid == 14 && field == 1 && window == 1 && offset == cursor
+                if op == 27 { current.length -= 1 }
+                if op == 28 && checks == 2 { current.length = 0 }
+                return (eligible || corrupt) && start == current && pid == 14 && field == 1 && window == 1 && offset == cursor
             }, direct: { text in
                 direct += 1
                 switch op {
-                case 1,15,17: return .attributeUnsupported
+                case 1,15,17,28: return .attributeUnsupported
                 case 16: return .cannotComplete
                 case 22: return .notImplemented
                 case 23: return .apiDisabled
                 case 24: return .failure
-                default: document += text; return .success
+                default: write(text); return .success
                 }
             }, paste: {
                 sent += 1
                 if op == 21 { return false }
-                document += "é🎙"
+                write("é🎙")
                 return true
-            }, isWebEditor: [19,20,21].contains(op))
+            }, isWebEditor: [19,20,21,26].contains(op), position: start)
             let result = target.route("é🎙", fallback: ![17,20].contains(op),
                                       copiedAt: [2,18].contains(op) ? 6 : nil,
                                       generation: { op == 18 ? 7 : 6 },
                                       temporaryPaste: { target.paste() ? .pasteSent : .blocked })
             let actual: Route = result == .inserted ? .direct : result == .pasteSent ? .paste : .refused
-            if expected[op] != .refused { wanted += "é🎙" }
+            if expected[op] != .refused {
+                if !selected.isEmpty { wanted.removeLast(selected.count) }
+                wanted += "é🎙"
+            }
             if actual != expected[op] || document != wanted || direct > 1 || sent > 1 ||
                 (actual == .refused && op != 21 && sent != 0) {
                 return "step \(op) expected \(expected[op]), got \(actual); direct=\(direct) paste=\(sent)"

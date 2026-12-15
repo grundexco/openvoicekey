@@ -200,13 +200,23 @@ final class Shortcut {
     }
     static let escape = KeyChord(code: UInt32(kVK_Escape), modifiers: 0, label: "Esc")
 
+    // Only generated events may drive a synthetic take while a test window
+    // has focus. Keep using AppKit's actual event dispatcher and local monitor.
+    private static weak var fixtureEvent: NSEvent?
+    @MainActor static func sendFixture(_ event: NSEvent) {
+        precondition(fixtureEvent == nil)
+        fixtureEvent = event
+        defer { fixtureEvent = nil }
+        NSApp.sendEvent(event)
+    }
+
     func watchEscape(inAppOnly: Bool) {
         if !inAppOnly, (try? register(Self.escape)) != nil { return }
         // A conflicting system binding must not prevent local cancellation.
         // Self-tests also take this route and never register a global key.
         disable()
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
-            guard let self, event.keyCode == UInt16(kVK_Escape),
+            guard let self, !inAppOnly || event === Self.fixtureEvent, event.keyCode == UInt16(kVK_Escape),
                   event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return event }
             if !event.isARepeat { self.receive(pressed: event.type == .keyDown) }
             return nil
@@ -394,7 +404,7 @@ final class Shortcut {
             }
         }
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
-            self?.modifier(event)
+            if !inAppOnly || event === Self.fixtureEvent { self?.modifier(event) }
             return event
         }
         guard localMonitor != nil else { throw Problem("Couldn’t listen for modifier taps. Try another shortcut.") }
@@ -504,7 +514,8 @@ final class Shortcut {
                     do { try await Task.sleep(for: .milliseconds(milliseconds)) } catch { return nil }
                     guard !Task.isCancelled, ContinuousClock.now < limit, front() == pid else { return nil }
                     switch probe() {
-                    case .ready(let value): return value
+                    // A newly discovered selection was not pinned at Stop.
+                    case .ready(let value): return value.replacesSelection ? nil : value
                     case .blocked: return nil
                     case .pending: continue
                     }
@@ -544,11 +555,51 @@ final class Shortcut {
 
 // Target validation uses metadata only. The optional punctuation check below
 // is a separate post-recognition step and never requests the whole field.
+// Observe only metadata changes on an explicitly selected range. A range
+// can return to the same coordinates after an edit or a selection change.
+// Some editors do not publish notifications, so always recheck the range.
+private final class SelectionWatch {
+    private var observer: AXObserver?
+    private(set) var changed = false
+
+    private let range: CFRange
+    init(pid: pid_t, field: AXUIElement, range: CFRange) {
+        self.range = range
+        var result: AXObserver?
+        guard AXObserverCreate(pid, { _, source, event, context in
+            guard let context else { return }
+            let watch = Unmanaged<SelectionWatch>.fromOpaque(context).takeUnretainedValue()
+            // WebKit delivers queued selection notifications even after
+            // exposing the final range. Verify those, fail closed on edits.
+            if (event as String) == kAXSelectedTextChangedNotification {
+                var value: CFTypeRef?
+                var now = CFRange()
+                if AXUIElementCopyAttributeValue(source, kAXSelectedTextRangeAttribute as CFString, &value) == .success,
+                   let value, CFGetTypeID(value) == AXValueGetTypeID(),
+                   AXValueGetValue(value as! AXValue, .cfRange, &now),
+                   now.location == watch.range.location, now.length == watch.range.length { return }
+            }
+            watch.changed = true
+        }, &result) == .success, let result else { return }
+        observer = result
+        let reference = Unmanaged.passUnretained(self).toOpaque()
+        for event in [kAXSelectedTextChangedNotification, kAXValueChangedNotification] {
+            AXObserverAddNotification(result, field, event as CFString, reference)
+        }
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(result), .commonModes)
+    }
+    deinit {
+        if let observer { CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes) }
+    }
+}
+
 private struct Cursor {
     let pid: pid_t
     let window: AXUIElement?
     let element: AXUIElement
     let offset: CFIndex
+    let length: CFIndex
+    let count: Int?
     let writable: Bool
 
     // WebKit may accept an AXSelectedText assignment but leave the DOM and
@@ -623,7 +674,26 @@ private struct Cursor {
                                       editable: editable, selection: selection) else { return nil }
         var writable = DarwinBoolean(false)
         let direct = AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &writable) == .success && writable.boolValue
-        return Self(pid: pid, window: window, element: field, offset: selection.location, writable: direct)
+        // Never replace simultaneous selections or an unverifiable native
+        // read-only selection. No selected text, AXValue or clipboard read.
+        var count: Int?
+        if let list = attribute(field, kAXSelectedTextRangesAttribute) {
+            guard let ranges = list as? [AnyObject], ranges.count <= 1 else { return nil }
+            if !ranges.isEmpty || selection.length > 0 {
+                guard ranges.count == 1, CFGetTypeID(ranges[0]) == AXValueGetTypeID() else { return nil }
+                var single = CFRange()
+                guard AXValueGetValue(ranges[0] as! AXValue, .cfRange, &single),
+                      single.location == selection.location, single.length == selection.length else { return nil }
+            }
+        }
+        if selection.length > 0 {
+            count = (attribute(field, kAXNumberOfCharactersAttribute) as? NSNumber)?.intValue
+            if let count, selection.location + selection.length > count { return nil }
+        }
+        let cursor = Self(pid: pid, window: window, element: field, offset: selection.location,
+                          length: selection.length, count: count, writable: direct)
+        if cursor.length > 0 && !direct && editable != true && !cursor.isWebEditor { return nil }
+        return cursor
     }
 
     @MainActor func nearbyBoundary() -> WritingBoundary? {
@@ -651,7 +721,8 @@ private struct Cursor {
         var rejected = false
         var pinned: AXUIElement? = element
         guard let now = Self.read(pid: pid, window: &expected, pinnedField: &pinned, rejected: &rejected),
-              CFEqual(now.element, element), now.offset == offset else { return false }
+              CFEqual(now.element, element), now.offset == offset, now.length == length, now.count == count,
+              !writable || now.writable else { return false }
         return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid && !IsSecureEventInputEnabled()
     }
 }
@@ -663,9 +734,10 @@ struct TextPosition: Equatable {
     let window: CFTypeRef
     let field: CFTypeRef
     let offset: Int
+    var length: Int = 0
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.pid == rhs.pid && lhs.offset == rhs.offset &&
+        lhs.pid == rhs.pid && lhs.offset == rhs.offset && lhs.length == rhs.length &&
             CFEqual(lhs.window, rhs.window) && CFEqual(lhs.field, rhs.field)
     }
 
@@ -700,9 +772,11 @@ struct LastInsertion {
     var position: TextPosition?
     var nearby: (() -> WritingBoundary?)?
 
+    var replacesSelection: Bool { (position?.length ?? 0) > 0 }
+
     func formatted(_ text: String, settings: Settings, previous: LastInsertion?) -> String {
         guard settings.cleanup == .light, !settings.prompt.wantsEditing, settings.output.inserts,
-              let position, matches() else { return text }
+              let position, !replacesSelection, matches() else { return text }
         let prior = previous?.context(at: position)
         let boundary = settings.useNearbyText ? (nearby?() ?? prior) : prior
         let fragment = NaturalText.insertionFragment(text)
@@ -711,7 +785,8 @@ struct LastInsertion {
 
     static func accepts(role: String, subrole: String?, protected: Bool, disabled: Bool,
                         editable: Bool?, selection: CFRange) -> Bool {
-        guard !protected, !disabled, editable != false, selection.location >= 0, selection.length == 0,
+        guard !protected, !disabled, editable != false, selection.location >= 0, selection.length >= 0,
+              selection.location < Int.max, selection.length <= Int.max - selection.location,
               subrole != kAXSecureTextFieldSubrole, subrole?.localizedCaseInsensitiveContains("secure") != true else { return false }
         return [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole, "AXSearchField"].contains(role) ||
             (role == "AXWebArea" && editable == true)
@@ -728,7 +803,9 @@ struct LastInsertion {
     }
 
     fileprivate static func make(_ cursor: Cursor, allowPaste: Bool) -> Self {
-        return Self(matches: { cursor.matches() }, direct: { text in
+        let watch = cursor.length > 0 ? SelectionWatch(pid: cursor.pid, field: cursor.element,
+                range: CFRange(location: cursor.offset, length: cursor.length)) : nil
+        return Self(matches: { watch?.changed != true && cursor.matches() && watch?.changed != true }, direct: { text in
             guard cursor.writable else { return .attributeUnsupported }
             return AXUIElementSetAttributeValue(cursor.element, kAXSelectedTextAttribute as CFString, text as CFString)
         }, paste: {
@@ -743,7 +820,7 @@ struct LastInsertion {
             up.postToPid(cursor.pid)
             return true
         }, isWebEditor: allowPaste && cursor.isWebEditor,
-            position: cursor.window.map { TextPosition(pid: cursor.pid, window: $0, field: cursor.element, offset: cursor.offset) },
+            position: cursor.window.map { TextPosition(pid: cursor.pid, window: $0, field: cursor.element, offset: cursor.offset, length: cursor.length) },
             nearby: { cursor.nearbyBoundary() })
     }
 

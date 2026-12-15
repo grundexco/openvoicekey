@@ -88,45 +88,116 @@ actor LocalEngine {
     }
 }
 
-final class DownloadProgress: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+// Use a delegate-backed download task. Foundation's async convenience
+// download can complete without a single didWriteData callback on macOS.
+// The serial delegate queue owns all mutable state, including cancellation.
+private final class ModelTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    let bytes: Int
+    let staging: URL
     let report: @Sendable (Double) -> Void
-    private let bytes: Int
-    init(bytes: Int, report: @escaping @Sendable (Double) -> Void) {
-        self.bytes = bytes
+    private let queue = OperationQueue()
+    private var finish: CheckedContinuation<Void, Error>?
+    private var failure: Error?
+    private var staged = false
+    private var mark = -1
+    private var task: URLSessionDownloadTask?
+    private var cancelled = false
+
+    init(model: SpeechModel, staging: URL, report: @escaping @Sendable (Double) -> Void) {
+        self.bytes = model.bytes
+        self.staging = staging
         self.report = report
+        queue.maxConcurrentOperationCount = 1
+        queue.qualityOfService = .utility
     }
 
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
+    func receive(_ request: URLRequest, config: URLSessionConfiguration) async throws {
+        let session = URLSession(configuration: config, delegate: self, delegateQueue: queue)
+        defer { session.finishTasksAndInvalidate() }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (callback: CheckedContinuation<Void, Error>) in
+                self.queue.addOperation {
+                    guard !self.cancelled else { callback.resume(throwing: CancellationError()); return }
+                    self.finish = callback
+                    self.task = session.downloadTask(with: request)
+                    self.task?.resume()
+                }
+            }
+        } onCancel: {
+            self.queue.addOperation {
+                self.cancelled = true
+                self.task?.cancel()
+            }
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(request.url?.scheme == "https" ? request : nil)
+    }
 
     func urlSession(_ session: URLSession, downloadTask task: URLSessionDownloadTask,
                     didWriteData: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        if totalBytesWritten > bytes { task.cancel() }
-        report(min(1, Double(totalBytesWritten) / Double(bytes)))
+        if totalBytesWritten > bytes || totalBytesExpectedToWrite > bytes {
+            failure = Problem("Unexpected file size. Refresh the model list and try again.")
+            task.cancel()
+            return
+        }
+        guard totalBytesWritten > 0 else { return }
+        let fraction = Double(totalBytesWritten) / Double(bytes)
+        let next = Int(fraction * 1000)
+        if next > mark { mark = next; report(fraction) }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask task: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {
+        guard failure == nil, !cancelled else { return }
+        guard let http = task.response as? HTTPURLResponse, http.statusCode == 200,
+              http.url?.scheme == "https" else {
+            failure = Problem("The model host couldn’t provide this file. Try again later.")
+            return
+        }
+        do {
+            try FileManager.default.moveItem(at: location, to: staging)
+            staged = true
+        } catch { failure = Problem("Couldn’t save the model. Check available disk space.") }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        defer { finish = nil; self.task = nil }
+        if cancelled { finish?.resume(throwing: CancellationError()) }
+        else if let reason = failure ?? error { finish?.resume(throwing: reason) }
+        else if !staged { finish?.resume(throwing: Problem("The model file was incomplete.")) }
+        else { finish?.resume() }
     }
 }
 
 enum Library {
     static func install(_ model: SpeechModel, from catalog: Catalog, in folder: URL,
+                        configuration: URLSessionConfiguration = .ephemeral,
                         progress: @escaping @Sendable (Double) -> Void) async throws {
-        let config = URLSessionConfiguration.ephemeral
-        config.urlCache = nil
-        config.timeoutIntervalForResource = 1800
-        let session = URLSession(configuration: config)
-        defer { session.invalidateAndCancel() }
-        let handler = DownloadProgress(bytes: model.bytes, report: progress)
-        let (temporary, response) = try await session.download(from: catalog.downloadURL(model), delegate: handler)
         let fm = FileManager.default
-        defer { try? fm.removeItem(at: temporary) }
-        guard (response as? HTTPURLResponse)?.statusCode == 200, response.url?.scheme == "https" else {
-            throw Problem("The model host couldn’t complete the download. Try again later.")
-        }
-        try model.verify(temporary)
+        let staging = folder.appendingPathComponent(".model-\(UUID().uuidString).partial")
+        defer { try? fm.removeItem(at: staging) }
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.timeoutIntervalForRequest = 30
+        configuration.timeoutIntervalForResource = 1800
+        configuration.waitsForConnectivity = false
+        let transfer = ModelTransfer(model: model, staging: staging, report: progress)
+        let request = URLRequest(url: catalog.downloadURL(model), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+        try Task.checkCancellation()
+        try await transfer.receive(request, config: configuration)
+        try Task.checkCancellation()
+        progress(1)
+        try model.verify(staging)
         try Task.checkCancellation()
         let destination = folder.appendingPathComponent(model.filename)
         if fm.fileExists(atPath: destination.path) {
-            _ = try fm.replaceItemAt(destination, withItemAt: temporary)
+            _ = try fm.replaceItemAt(destination, withItemAt: staging)
         } else {
-            try fm.moveItem(at: temporary, to: destination)
+            try fm.moveItem(at: staging, to: destination)
         }
     }
 

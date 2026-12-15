@@ -76,11 +76,50 @@ import Foundation
             ("AXTextField", "", false, false, false, zero),
             ("AXButton", "", false, false, true, zero),
             ("AXWebArea", "", false, false, false, zero),
-            ("AXTextArea", "", false, false, true, CFRange(location: 2, length: 3))
+            ("AXTextArea", "", false, false, true, CFRange(location: 2, length: -1)),
+            ("AXTextArea", "", false, false, true, CFRange(location: Int.max - 1, length: 3)),
+            ("AXTextField", "AXSecureTextField", false, false, true, CFRange(location: 2, length: 3)),
+            ("AXTextField", "", true, false, true, CFRange(location: 2, length: 3)),
+            ("AXTextArea", "", false, false, false, CFRange(location: 2, length: 3))
         ] {
             precondition(!InsertionTarget.accepts(role: role, subrole: subrole, protected: sensitive,
                                                    disabled: disabled, editable: editable, selection: range))
         }
+        let highlight = CFRange(location: 7, length: 4)
+        precondition(InsertionTarget.accepts(role: "AXTextArea", subrole: nil, protected: false, disabled: false,
+                                             editable: true, selection: highlight))
+        let pinned = TextPosition(pid: 12, window: "Window" as NSString, field: "Text" as NSString, offset: 7, length: 4)
+        var active = pinned
+        let selectedView = NSTextView(frame: .zero)
+        selectedView.string = "Before café after"
+        selectedView.setSelectedRange(NSRange(location: 7, length: 4))
+        var writes = 0
+        let replacement = InsertionTarget(matches: { active == pinned }, direct: { text in
+            writes += 1
+            selectedView.insertText(text, replacementRange: selectedView.selectedRange())
+            return .success
+        }, paste: { preconditionFailure("Duplicate paste") }, position: pinned,
+        nearby: { preconditionFailure("Read a selection") })
+        var prefs = Settings()
+        prefs.useNearbyText = true
+        let payload = "Mikey 🎙️\nLine two"
+        precondition(replacement.formatted(payload, settings: prefs, previous: nil) == payload)
+        for length in [0, 1, 3, 5, 7] {
+            active.length = length
+            precondition(replacement.insert(payload, fallback: true, board: board) == .blocked)
+        }
+        active = pinned
+        var delayedFirst = true
+        let delayed = StopDestination(pid: 12, front: { 12 }, probe: {
+            if delayedFirst { delayedFirst = false; return .pending }
+            return .ready(replacement)
+        })
+        let lateResult = await delayed.resolve()
+        precondition(lateResult == nil && writes == 0)
+        precondition(replacement.insert(payload, fallback: true, board: board) == .inserted)
+        precondition(selectedView.string == "Before " + payload + " after" && writes == 1)
+        precondition(pinned.after(payload)?.offset == 7 + payload.utf16.count && pinned.after(payload)?.length == 0)
+        print("PASS · stable selection replaces once, changed or late range refused, Unicode, newlines, no selection read")
         var simulatedFront: pid_t = 12
         var attempts = 0
         let stub = InsertionTarget(matches: { true }, direct: { _ in .success }, paste: { true })
@@ -210,20 +249,16 @@ import Foundation
             let url = assets.appendingPathComponent(file)
             let bytes = try Data(contentsOf: url)
             distinct.insert(bytes)
-            let lossless = url.pathExtension == "flac"
+            precondition(url.pathExtension == "flac")
             let sound = try AVAudioFile(forReading: url)
             let format = sound.processingFormat
-            precondition(format.sampleRate == (lossless ? 96_000 : 48_000) && format.channelCount == 2)
-            if lossless {
-                // Core Audio reports 0 bits per channel for compressed formats.
-                // The FLAC STREAMINFO record carries the original PCM depth.
-                precondition(bytes.starts(with: "fLaC".utf8) && bytes[4] & 0x7f == 0)
-                let stream = bytes[18..<26].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
-                precondition(((stream >> 36) & 31) + 1 == 24)
-                precondition(UInt64(sound.length) == stream & 0xfffffffff)
-            } else {
-                precondition(sound.fileFormat.streamDescription.pointee.mBitsPerChannel == 24)
-            }
+            precondition(format.sampleRate == 96_000 && format.channelCount == 2)
+            // Core Audio reports 0 bits per channel for compressed formats.
+            // The FLAC STREAMINFO record carries the original PCM depth.
+            precondition(bytes.starts(with: "fLaC".utf8) && bytes[4] & 0x7f == 0)
+            let stream = bytes[18..<26].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+            precondition(((stream >> 36) & 31) + 1 == 24)
+            precondition(UInt64(sound.length) == stream & 0xfffffffff)
             let playback = NSSound(data: bytes)!
             precondition(abs(playback.duration - Double(sound.length) / format.sampleRate) < 0.001)
             let decoded = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(sound.length))!
@@ -237,23 +272,19 @@ import Foundation
                 // Catch hard discontinuities or unexpectedly sharp transients.
                 precondition(zip(samples, samples.dropFirst()).allSatisfy { abs($1 - $0) < 0.04 })
             }
-            if lossless {
-                // The master peak is measured across both channels. Stereo
-                // placement should never leave a dead or weak channel.
-                let peak = channelPeaks.max()!
-                precondition(channelPeaks.min()! > 0.70 * peak, file)
-                switch cue {
-                case .processing: precondition((0.05...0.10).contains(peak) && playback.duration < 0.070, file)
-                case .complete, .cancel: precondition((0.08...0.18).contains(peak), file)
-                case .down, .up, .failed: precondition((0.12...0.30).contains(peak), file)
-                }
-            } else {
-                precondition(channelPeaks.allSatisfy { $0 > 0.12 }, file)
+            // The master peak is measured across both channels. Stereo
+            // placement should never leave a dead or weak channel.
+            let peak = channelPeaks.max()!
+            precondition(channelPeaks.min()! > 0.70 * peak, file)
+            switch cue {
+            case .processing: precondition((0.05...0.10).contains(peak) && playback.duration < 0.070, file)
+            case .complete, .cancel: precondition((0.08...0.18).contains(peak), file)
+            case .down, .up, .failed: precondition((0.12...0.30).contains(peak), file)
             }
         }
         let shipped = try FileManager.default.contentsOfDirectory(atPath: assets.path).filter { $0 != "CREDITS.md" && !$0.hasPrefix(".") }
         precondition(Set(shipped) == Set(SoundProfile.allCases.flatMap { profile in Cue.allCases.map(profile.file) }))
-        precondition(distinct.count == 78)
+        precondition(distinct.count == 48)
         let feedback = Feedback(directory: assets) { cue, sound in
             precondition(sound.duration > 0 && sound.duration < 0.4)
             precondition(abs(sound.volume - 0.42) < 0.01)
@@ -289,10 +320,10 @@ import Foundation
         precondition(played == [.up, .complete, .up, .processing, .failed, .up, .cancel])
         played.removeAll()
         feedback.afterStop(options)
-        feedback.prepare(.honey)
+        feedback.prepare(.aurora)
         try await Task.sleep(for: .milliseconds(750))
-        precondition(played == [.up] && feedback.activeProfile == .honey)
-        print("PASS · 78 distinct stereo sounds, 13 profiles, mute, release timing, delayed processing, cancellation and live switching")
+        precondition(played == [.up] && feedback.activeProfile == .aurora)
+        print("PASS · 48 distinct stereo sounds, 8 profiles, mute, release timing, delayed processing, cancellation and live switching")
         let bare = Shortcut.capture(code: 0, flags: [], characters: "a")!
         precondition(bare.modifiers == 0 && bare.label == "A")
         let chord = Shortcut.capture(code: 2, flags: [.option, .control], characters: "d")!

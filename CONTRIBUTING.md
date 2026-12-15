@@ -18,7 +18,7 @@ API keys, private dictations or screenshots of unrelated work in reports.
 2. Enable a non-modifier shortcut, press and hold it, then release. It should start once.
    A second press stops. Test another shortcut if the first conflicts.
 3. Dictate into an empty TextEdit document. Confirm the cursor receives the
-   transcript once. Repeat in a browser and an editor. A manual copy result
+   transcript once. Highlight a passage before Stop and verify a single replacement. Repeat in a browser and an editor. A manual copy result
    is expected when the field cannot be verified.
 4. Switch to a browser while speaking, return to the editor and stop
    immediately. Confirm one insertion. Repeat with two windows of one app
@@ -50,14 +50,14 @@ API keys, private dictations or screenshots of unrelated work in reports.
     fallback before allowing Input Monitoring. Check All apps with a disposable
     text editor focused, including after sleep and after reopening the app.
 13. Launch the actual bundle from Finder. Click the waveform on the right
-    of the menu bar. Try Copy latest, a recent item and All dictations. Open Settings to find Sounds and Indicator. Close with the
+    of the menu bar. Try Copy latest, a recent item and All dictations. Open Settings to find Audio and Appearance. Close with the
     red button and verify the Dock icon disappears. Choose Show OpenVoiceKey
     to restore it. Repeat with ⌘W. When macOS hides the item, check that
     the Dock remains available. The automated menu fixture cannot establish
     visibility on the user’s desktop. Check that all four icon choices
     update the same item and survive a relaunch.
-14. Preview all six cues in Luma, the other ten new packs and both Classics.
-    Switch packs midway through Start + stop, then leave Sounds during a preview. Test mute, volume and a cancelled take. A fast result
+14. Preview all six cues in each of the eight sound packs.
+    Switch packs midway through Start + stop, then leave Audio during a preview. Test mute, volume and a cancelled take. A fast result
     skips processing. A slower result plays one processing cue. Check that
     speaker playback does not create a spurious transcript on a silent take.
 

@@ -15,16 +15,14 @@ enum Cue: String, CaseIterable, Codable {
 }
 
 enum SoundProfile: String, Codable, CaseIterable {
-    case luma = "Luma", undertow = "Undertow", kite = "Kite", honey = "Honey"
+    case luma = "Luma"
     case viola = "Viola", vesper = "Vesper", aurora = "Aurora", parallax = "Parallax"
     case prism = "Prism", arc = "Arc", daybreak = "Daybreak"
-    case glass = "Glass", ceramic = "Ceramic"
 
     static let standard: Self = .luma
-    var classic: Bool { self == .glass || self == .ceramic }
 
     func file(_ cue: Cue) -> String {
-        rawValue + "-" + cue.rawValue + (classic ? ".wav" : ".flac")
+        rawValue + "-" + cue.rawValue + ".flac"
     }
 }
 
@@ -45,10 +43,8 @@ extension SoundOptions: Codable {
         enabled = try data.decode(Bool.self, forKey: .enabled)
         volume = try data.decode(Double.self, forKey: .volume)
         processing = try data.decode(Bool.self, forKey: .processing)
-        if let pack = try data.decodeIfPresent(String.self, forKey: .pack) {
+        if let pack = try data.decodeIfPresent(String.self, forKey: .pack) ?? data.decodeIfPresent(String.self, forKey: .selectedProfile) {
             profile = SoundProfile(rawValue: pack) ?? .standard
-        } else if let earlier = try data.decodeIfPresent(String.self, forKey: .selectedProfile), earlier != "Felt" {
-            profile = try data.decode(SoundProfile.self, forKey: .selectedProfile)
         }
     }
 
@@ -57,7 +53,7 @@ extension SoundOptions: Codable {
         try data.encode(enabled, forKey: .enabled)
         try data.encode(volume, forKey: .volume)
         try data.encode(processing, forKey: .processing)
-        try data.encode(profile, forKey: profile.classic ? .selectedProfile : .pack)
+        try data.encode(profile, forKey: .pack)
     }
 }
 

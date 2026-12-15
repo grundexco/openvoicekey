@@ -160,11 +160,18 @@ import Foundation
         precondition(oldSound.profile == .luma && !oldSound.enabled && oldSound.volume == 0.3)
         let retired = try JSONDecoder().decode(SoundOptions.self, from: Data(#"{"enabled":false,"volume":0.16,"processing":false,"selectedProfile":"Felt"}"#.utf8))
         precondition(retired.profile == .luma && !retired.enabled && !retired.processing && retired.volume == 0.16)
+        for name in ["Glass","Ceramic","Undertow","Kite","Honey"] {
+            for key in ["pack","selectedProfile"] {
+                let data = try JSONSerialization.data(withJSONObject: [key:name,"volume":0.16,"enabled":false,"processing":false])
+                let options = try JSONDecoder().decode(SoundOptions.self, from: data)
+                precondition(options == retired)
+            }
+        }
         let migrated = try JSONEncoder().encode(retired)
         precondition(!String(decoding: migrated, as: UTF8.self).contains("Felt"))
         precondition(SoundOptions().profile == .luma && Settings().sound.profile == .luma)
-        precondition(SoundProfile.allCases == [.luma, .undertow, .kite, .honey, .viola, .vesper, .aurora,
-                                              .parallax, .prism, .arc, .daybreak, .glass, .ceramic])
+        precondition(SoundProfile.allCases == [.luma, .viola, .vesper, .aurora,
+                                              .parallax, .prism, .arc, .daybreak])
         precondition((try? JSONDecoder().decode(SoundProfile.self, from: Data(#""Future""#.utf8))) == nil)
         print("PASS · Luma default and retired sound migration preserve volume, mute and processing")
         for profile in SoundProfile.allCases {
@@ -172,8 +179,8 @@ import Foundation
             let restored = try JSONDecoder().decode(SoundOptions.self, from: JSONEncoder().encode(oldSound))
             precondition(restored.profile == profile && restored == oldSound)
             let fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(restored)) as! [String: Any]
-            precondition(fields[profile.classic ? "selectedProfile" : "pack"] as? String == profile.rawValue)
-            precondition(fields[profile.classic ? "pack" : "selectedProfile"] == nil)
+            precondition(fields["pack"] as? String == profile.rawValue)
+            precondition(fields["selectedProfile"] == nil)
         }
         try preferences()
         try guidedSetup()

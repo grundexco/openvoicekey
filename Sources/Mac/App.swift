@@ -1,4 +1,5 @@
 import AppKit
+import CoreServices
 import SwiftUI
 
 @MainActor final class Application: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
@@ -29,6 +30,13 @@ import SwiftUI
         }
         let testing = CommandLine.arguments.contains("--self-test")
         isSelfTest = testing
+        if !testing {
+            // A fixture may never acquire a live profile or request grants.
+            if Bundle.main.bundleIdentifier?.hasSuffix(".fixture") == true { exit(2) }
+            // Updating Contents in place can leave Launch Services pointing
+            // at the previous bundle. Refresh just this app's name and icon.
+            LSRegisterURL(Bundle.main.bundleURL as CFURL, true)
+        }
         do {
             guard let manifest = Bundle.main.url(forResource: "models", withExtension: "json") else {
                 throw Problem("Missing model list. Rebuild OpenVoiceKey.")
@@ -71,6 +79,15 @@ import SwiftUI
                             try FileManager.default.removeItem(at: root)
                             exit(0)
                         }
+                        if CommandLine.arguments.contains("--download-turbo") {
+                            try await app.checkModelTransfer(live: true)
+                            await app.shutdown()
+                            try FileManager.default.removeItem(at: root)
+                            exit(0)
+                        }
+                        let transferFixture = try Controller(store: Store(root.appendingPathComponent("Transfer")), bundled: bundled, testing: true)
+                        try await transferFixture.checkModelTransfer(live: false)
+                        await transferFixture.shutdown()
                         try await selfTest()
                         await app.shutdown()
                         print("PASS · app entry, shortcut capture, waveform layouts, isolated clipboards, local recognizer, dictionary and history")
@@ -101,7 +118,7 @@ import SwiftUI
                 Task { @MainActor in
                     guard let self else { return }
                     if self.window.isVisible && (self.app.page == .setup || self.app.page == .shortcutGuide ||
-                         (self.app.page == .settings && self.app.preferences == .shortcut)) { self.app.refreshAccess() }
+                         (self.app.page == .settings && (self.app.preferences == .shortcut || self.app.preferences == .sound))) { self.app.refreshAccess() }
                     else { self.app.repairShortcutIfNeeded() }
                     if !self.window.isVisible || self.app.preferences == .recording { self.checkStatusItem() }
                 }
@@ -297,8 +314,8 @@ import SwiftUI
         actions.addItem(withTitle: "Set Up Dictation…", action: #selector(setup), keyEquivalent: "").target = self
         actions.addItem(withTitle: "Set Up Input Monitoring…", action: #selector(showGuide), keyEquivalent: "").target = self
         actions.addItem(withTitle: "Settings…", action: #selector(settings), keyEquivalent: ",").target = self
-        actions.addItem(withTitle: "Indicator & Menu Bar…", action: #selector(indicator), keyEquivalent: "").target = self
-        actions.addItem(withTitle: "Sounds…", action: #selector(sounds), keyEquivalent: "").target = self
+        actions.addItem(withTitle: "Appearance…", action: #selector(indicator), keyEquivalent: "").target = self
+        actions.addItem(withTitle: "Audio…", action: #selector(sounds), keyEquivalent: "").target = self
         actions.addItem(withTitle: "Models…", action: #selector(models), keyEquivalent: "").target = self
         actions.addItem(withTitle: "Restore Menu Bar Icon", action: #selector(restoreIcon), keyEquivalent: "").target = self
         actions.addItem(.separator())
@@ -337,6 +354,11 @@ import SwiftUI
             if let symbol {
                 row.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
             }
+        }
+        if let model = app.downloading {
+            item(model.title + " · " + app.progressLabel, #selector(models), "arrow.down.circle")
+        } else if let failed = app.failedModel {
+            item(failed.title + " · Retry download…", #selector(models), "exclamationmark.circle")
         }
         if app.page == .shortcutGuide {
             item("Show shortcut setup…", #selector(showGuide))
@@ -409,6 +431,7 @@ import SwiftUI
     @objc private func setup() { app.beginSetup(); present() }
     @objc private func models() { app.page = .models; present() }
     @objc private func toggle() {
+        if app.idle && app.noLocalModel && app.page != .setup { app.page = .models; present(); return }
         if app.idle && (app.page == .setup || !app.canRecord) { app.beginSetup(app.requiredSetup ?? .microphone); present() }
         else { app.toggle() }
     }
@@ -436,16 +459,15 @@ import SwiftUI
         statusButton?.toolTip = "OpenVoiceKey · " + app.statusText
         // Keep AppKit in charge of the frame from mouse-down to mouse-up.
         // A completion may change the controls under the pointer in between.
-        if app.movingBadge {
-            display.update(app)
-            return
-        }
-        if app.idle && !app.previewing && app.badgeMessage == nil {
+        if !app.movingBadge && app.idle && !app.previewing && app.badgeMessage == nil {
             motion.hide(badge, animated: !isSelfTest || animateTestTake)
             activeScreen = nil
             return
         }
+        let previous = display.stage
         display.update(app)
+        motion.transition(from: previous, to: display.stage, animated: !isSelfTest || animateTestTake)
+        if app.movingBadge { return }
         let options = display.options
         let customScreen = options.position == .custom ? NSScreen.screens.first { $0.identifierNumber == options.displayID } : nil
         guard let screen = customScreen ?? activeScreen ?? NSScreen.main ?? NSScreen.screens.first else { return }
@@ -598,10 +620,10 @@ import SwiftUI
                   stored.sound == expected, app.settings.sound == expected, app.idle else {
                 throw Problem("Failed to select and persist " + pack.rawValue)
             }
-            if pack == .ceramic { try await capture("ClassicSound") }
+            if pack == .viola { try await capture("ViolaSound") }
         }
         app.update(\.sound, originalSound)
-        print("PASS · Luma on first launch and all 13 sound choices persisted in the app without starting capture")
+        print("PASS · Luma on first launch and all 8 sound choices persisted in the app without starting capture")
         app.preferences = .recording
         try await Task.sleep(for: .milliseconds(100))
         // The map is to scale. Locate the small red Stop mark on the
@@ -609,7 +631,7 @@ import SwiftUI
         func illustrationStop(_ image: NSBitmapImageRep) throws -> CGPoint {
             let scale = CGFloat(image.pixelsWide) / view.bounds.width
             var red = CGRect.null
-            for y in stride(from: Int(135 * scale), to: Int(385 * scale), by: 1) {
+            for y in stride(from: Int(135 * scale), to: Int(461 * scale), by: 1) {
                 for x in stride(from: Int(190 * scale), to: Int(630 * scale), by: 1) {
                     guard let c = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
                           c.redComponent > 0.5, c.redComponent - c.greenComponent > 0.29,
@@ -648,9 +670,9 @@ import SwiftUI
         var across = IndicatorOptions()
         across.placement = .sides
         let sideLayout = screen.indicatorLayout(across, message: false)
-        let scale = min(180 / screen.frame.height, 380 / screen.frame.width)
+        let scale = min(242 / screen.frame.height, 412 / screen.frame.width)
         let rise = sideLayout.hasSides ? (sideLayout.frame.height + 34) / 2 : 0
-        guard abs(sides.x - drop.x - sideLayout.extensionWidth * scale) <= 1.5,
+        guard abs(sides.x - drop.x - (sideLayout.extensionWidth - (sideLayout.hasSides ? 5 : 0)) * scale) <= 1.5,
               abs(sides.y - drop.y - rise * scale) <= 1.5 else { throw Problem("Incorrect side placement in Settings.") }
         print("PASS · proportional Settings map", drop, sides, bottom, custom)
         func dragEvent(_ type: NSEvent.EventType, _ point: CGPoint) throws -> NSEvent {
@@ -741,9 +763,10 @@ import SwiftUI
                         }
                     }
                 }
-                guard !stop.isNull, abs(stop.midX / scale - (content.bounds.width - 23)) < 1,
+                guard !stop.isNull, abs(stop.midX / scale - (content.bounds.width - 28)) < 1,
                       abs(stop.midY / scale - content.bounds.midY) < 1, !leftInk.isNull,
-                      !rightInk.isNull, (24...29).contains(rightInk.width / scale),
+                      !rightInk.isNull, (22...27).contains(rightInk.width / scale),
+                      abs(stop.width / scale - 18) <= 1, abs((content.bounds.width - stop.maxX / scale) - 19) <= 1,
                       abs(leftInk.width / scale - (CGFloat(choice.count) * (choice.barWidth + 2) - 2)) <= 1,
                       leftInk.height / scale <= choice.maxHeight + 1,
                       app.settings.badge == saved, try app.store.load(Settings.self, "settings.json")?.badge == saved
@@ -869,11 +892,12 @@ import SwiftUI
                             return c.redComponent > 0.8 && c.greenComponent < 0.4
                         }
                     }
-                    let margin = (layout.controls.height - 20) / 2
+                    let diameter: CGFloat = layout.hasSides ? 18 : 20
+                    let margin = (layout.controls.height - diameter) / 2
                     guard let first = redRows.first, let last = redRows.last,
                           abs(CGFloat(first - seam) - margin * scale) <= 1,
                           abs(CGFloat(bitmap.pixelsHigh - 1 - last) - margin * scale) <= 1,
-                          abs(CGFloat(last - first + 1) - 20 * scale) <= 1 else {
+                          abs(CGFloat(last - first + 1) - diameter * scale) <= 1 else {
                         throw Problem("Uneven waveform stop button clearance in \(prefix)preview.")
                     }
                 }
@@ -940,8 +964,48 @@ import SwiftUI
                 print("PASS · horizontal only", start, "to", frame.width, "height", frame.height,
                       "with", changing.count, "intermediate widths, zero drop")
             }
+            // Test rapid stage changes on the same real, nonactivating panel.
+            let original = display.layout
+            let originalTime = display.elapsed
+            let waveform = display.stage
+            display.preview = false
+            display.phase = .decoding
+            display.status = Phase.decoding.rawValue
+            let processing = display.stage
+            motion.transition(from: waveform, to: processing, animated: true)
+            guard motion.changingStage == moves, badge.frame == frame else { throw Problem("Failed to blend into transcription.") }
+            display.meter("0:09", 0.4)
+            guard processing == display.stage else { throw Problem("Meter replayed the transition.") }
+            try await Task.sleep(for: .milliseconds(48))
+            display.message = .copied
+            motion.transition(from: processing, to: display.stage, animated: true)
+            guard let screen = activeScreen else { throw Problem("Missing result screen.") }
+            let result = screen.indicatorLayout(display.options, message: true)
+            display.layout = result
+            motion.show(badge, at: result, animated: true)
+            var intermediate = 0
+            for _ in 0..<21 {
+                try await Task.sleep(for: .milliseconds(14))
+                guard !badge.isKeyWindow, badge.frame == result.frame else { throw Problem("Result gained focus or jumped.") }
+                if result.hasSides, let w = motion.visibleWidth {
+                    guard w >= frame.width - 0.5, w <= result.frame.width + 0.5,
+                          abs((motion.visibleHeight ?? 0) - frame.height) < 0.5 else { throw Problem("Result left the camera row.") }
+                    if w > frame.width + 0.1 && w < result.frame.width - 0.1 { intermediate += 1 }
+                }
+            }
+            guard !motion.changingStage, !motion.animating, !moves || !result.hasSides || intermediate >= 4 else {
+                throw Problem("Result did not ease into place. Intermediate widths \(intermediate)")
+            }
+            motion.transition(from: .message(.copied), to: processing, animated: false)
+            guard !motion.changingStage else { throw Problem("Static transition animated.") }
+            print("PASS · waveform, transcription, result, immediate motion-off path, intermediate widths", intermediate)
             motion.hide(badge, animated: true)
             try await Task.sleep(for: .milliseconds(320))
+            display.layout = original
+            display.elapsed = originalTime
+            display.message = nil
+            display.update(app)
+            badge.setFrame(original.frame, display: false)
             guard !badge.isVisible else { throw Problem("Preview failed to retract.") }
             let moving = steps.filter { $0 > 0.05 && $0 < display.layout.controls.height }
             guard !moves || wing > 0 || (moving.count >= 8 && zip(moving, moving.dropFirst()).allSatisfy({ $0 <= $1 + 0.5 })) else {
@@ -1015,7 +1079,7 @@ import SwiftUI
             guard app.page == .settings, app.preferences == .shortcut else { throw Problem("Settings did not open General.") }
             menuNeedsUpdate(menu)
             let routes: [(String, Page, PreferencesPage?)] = [
-                ("Indicator & Menu Bar…", .settings, .recording), ("Sounds…", .settings, .sound),
+                ("Appearance…", .settings, .recording), ("Audio…", .settings, .sound),
                 ("Settings…", .settings, .shortcut), ("Models…", .models, nil),
                 ("Set Up Dictation…", .setup, nil), ("All dictations…", .history, nil), ("Show OpenVoiceKey", .dictate, nil)
             ]
@@ -1038,8 +1102,8 @@ import SwiftUI
                     throw Problem("Closing failed to leave the menu bar active without a Dock icon.")
                 }
                 app.setTryMode(true)
-                NSApp.sendEvent(try option(61, true))
-                NSApp.sendEvent(try option(61, false))
+                Shortcut.sendFixture(try option(61, true))
+                Shortcut.sendFixture(try option(61, false))
                 guard app.tapCount == 1, app.idle, !window.isVisible else {
                     throw Problem("Shortcut was lost or activated a closed window.")
                 }
@@ -1092,9 +1156,13 @@ import SwiftUI
         app.update(\.output, Destination.review)
         print("PASS · simulated permission states, local shortcut limits and review-only setup")
         app.setTryMode(true)
+        NSApp.sendEvent(try option(61, true))
+        NSApp.sendEvent(try option(61, false))
+        guard app.tapCount == 0 else { throw Problem("An unrelated local tap entered the synthetic session.") }
+        print("PASS · self-test ignores unmarked taps while receiving generated local events")
         for code: UInt16 in [58, 61, 61] {
-            NSApp.sendEvent(try option(code, true))
-            NSApp.sendEvent(try option(code, false))
+            Shortcut.sendFixture(try option(code, true))
+            Shortcut.sendFixture(try option(code, false))
         }
         guard app.tapCount == 2, app.idle, !app.verifiedShortcut else { throw Problem("Local taps must not verify other apps.") }
         try await capture("SetupTest")
@@ -1115,8 +1183,8 @@ import SwiftUI
         if CommandLine.arguments.contains("--check-inactive") {
             guard animateTestTake && !wasActive && !wasKey else { throw Problem("Missing inactive baseline.") }
         }
-        NSApp.sendEvent(try option(61, true))
-        NSApp.sendEvent(try option(61, false))
+        Shortcut.sendFixture(try option(61, true))
+        Shortcut.sendFixture(try option(61, false))
         guard app.idle, app.badgeMessage == .localKey, display.message == .localKey else {
             throw Problem("Hotkey reached Setup, but its nonactivating panel did not get the test result.")
         }
@@ -1156,8 +1224,8 @@ import SwiftUI
         guard !app.consumeShortcutResume() else { throw Problem("Expired setup resumed.") }
         app.allowModifier()
         for _ in 0..<2 {
-            NSApp.sendEvent(try option(61, true))
-            NSApp.sendEvent(try option(61, false))
+            Shortcut.sendFixture(try option(61, true))
+            Shortcut.sendFixture(try option(61, false))
         }
         let provider = InputMonitoring.appItem()
         guard app.tapCount == 2, app.trial.external == 0, !app.verifiedShortcut, app.idle,
@@ -1180,8 +1248,8 @@ import SwiftUI
         app.allowModifier()
         guard app.scope == .off, app.guideScope == .local, app.requestedListening,
               app.chord == Shortcut.labels[0] else { throw Problem("Unverified key replaced a preset.") }
-        NSApp.sendEvent(try option(61, true))
-        NSApp.sendEvent(try option(61, false))
+        Shortcut.sendFixture(try option(61, true))
+        Shortcut.sendFixture(try option(61, false))
         app.finishShortcutGuide()
         guard app.tapCount == 1, app.trial.external == 0, app.scope == .off, app.badgeMessage == .localKey,
               app.page == .shortcutGuide, app.idle else { throw Problem("Local tap passed the external test.") }
@@ -1293,11 +1361,11 @@ import SwiftUI
             self.motion.hide(self.badge, animated: true)
             try await Task.sleep(for: .milliseconds(310))
             print("PASS · Right Option → Waveform, live level updates, anchored reveal and no focus change")
-        }, press: { pressed in NSApp.sendEvent(try option(61, pressed)) }) {
-            NSApp.sendEvent(try option(61, true))
-            NSApp.sendEvent(try option(61, true))
-            NSApp.sendEvent(try option(61, false))
-            NSApp.sendEvent(try option(61, false))
+        }, press: { pressed in Shortcut.sendFixture(try option(61, pressed)) }) {
+            Shortcut.sendFixture(try option(61, true))
+            Shortcut.sendFixture(try option(61, true))
+            Shortcut.sendFixture(try option(61, false))
+            Shortcut.sendFixture(try option(61, false))
         }
         print("PASS · two Right Option taps through toggle, simulated input, stop, recognition and delivery")
         app.update(\.shortcutEnabled, false)
@@ -1337,11 +1405,12 @@ import SwiftUI
               !menu.items.contains(where: { $0.action == #selector(copyRecent(_:)) }) else { throw Problem("Couldn’t clear test history.") }
         if CommandLine.arguments.contains("--render-states") {
             let states = ["Ready", "Listening", "ConfirmCancel", "Transcribing", "Review", "Fallback", "Test", "Setup",
+                          "SetupConnecting", "SetupTransfer", "SetupVerify", "SetupRetry", "PendingModel",
                           "Models", "Cloud", "History", "Starting", "Incomplete", "Copied", "Download",
                           "Editing", "EditFailed", "Dictionary", "Prompts", "Shortcut", "General", "Typed", "Indicator", "Sounds", "Privacy",
                           "AccessIntro", "AccessGranted", "LoginSetup", "GooglePrompt", "CloudPrompt",
                           "CustomIndicator", "SideIndicator", "BottomIndicator", "Comparison", "CustomListening", "CustomConfirmCancel", "CustomStarting",
-                          "CustomTranscribing", "CustomEditing", "SidesListening", "Guide", "GuideOff", "GuideWaiting", "GuideRetry", "GuideTest", "GuideSuccess", "EnableInsertion",
+                          "CustomTranscribing", "CustomEditing", "SidesListening", "SidesTranscribing", "Guide", "GuideOff", "GuideWaiting", "GuideRetry", "GuideTest", "GuideSuccess", "EnableInsertion",
                           "ComboSetup", "ComboGuide", "ComboPassed", "ComboWaiting", "MicChoice", "MicMissing",
                           "SetupModel", "TypeOutput", "Hold", "Practice", "Upgrade", "KeyPass", "VoiceReady",
                           "VoiceTyping", "VoiceRecording", "VoiceResult", "VoiceCheck", "VoiceRetry"]
@@ -1387,6 +1456,34 @@ import SwiftUI
                         }
                         try await capture(prefix + state)
                         guard view.bounds.size == size else { throw Problem("Window size changed in " + state) }
+                        if state == "SidesTranscribing", display.layout.hasSides, let content = badge.contentView {
+                            guard let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { throw Problem("Missing progress badge.") }
+                            content.cacheDisplay(in: content.bounds, to: bitmap)
+                            let scale = CGFloat(bitmap.pixelsHigh) / content.bounds.height
+                            let wing = display.layout.extensionWidth
+                            var ink = CGRect.null
+                            for x in 0..<(bitmap.pixelsWide - Int(wing * scale)) {
+                                for y in 0..<bitmap.pixelsHigh {
+                                    guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+                                          c.alphaComponent > 0.5, c.greenComponent > 0.5 else { continue }
+                                    ink = ink.union(CGRect(x: x, y: y, width: 1, height: 1))
+                                }
+                            }
+                            let margin = min(ink.minX / scale, wing - ink.maxX / scale)
+                            var bright = 0
+                            for x in (bitmap.pixelsWide - Int(wing * scale))..<bitmap.pixelsWide {
+                                for y in 0..<bitmap.pixelsHigh {
+                                    if let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+                                       c.alphaComponent > 0.7, c.greenComponent > 0.7 { bright += 1 }
+                                }
+                            }
+                            guard CGFloat(bright) >= 7 * scale * scale else { throw Problem("Progress indicator too dim.") }
+                            guard !ink.isNull, margin >= 14, ink.width / scale >= 40, display.phase == .decoding else {
+                                throw Problem("Transcription status too tight or missing: \(ink), margin \(margin)")
+                            }
+                            try bitmap.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent(prefix + "Processing.png"))
+                            print("PASS ·", prefix, "transcription icon minimum margin", margin, "bright ring pixels", bright)
+                        }
                         if state == "SidesListening", display.layout.hasSides, let content = badge.contentView {
                             guard let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { throw Problem("Missing live B1.") }
                             content.cacheDisplay(in: content.bounds, to: bitmap)
@@ -1407,12 +1504,12 @@ import SwiftUI
                                 inBar = height > 0
                                 tallest = max(height,tallest)
                             }
-                            guard columns == 11, abs(width.width / scale - 53) <= 1,
-                                  abs(CGFloat(tallest) / scale - 15) <= 1, display.balance == nil else {
-                                throw Problem("Expected 11 B1 bars, 53 × 15. Got \(columns), \(width) at \(scale).")
+                            guard columns == 11, abs(width.width / scale - 50.25) <= 1,
+                                  abs(CGFloat(tallest) / scale - 14) <= 1, display.balance == nil else {
+                                throw Problem("Expected 11 B1 bars, 50.25 × 14. Got \(columns), \(width) at \(scale).")
                             }
                             try bitmap.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent(prefix + "B1.png"))
-                            print("PASS ·", prefix, "live B1, 11 bars, 53 × 15 at full amplitude")
+                            print("PASS ·", prefix, "live B1, 11 bars, 50.25 × 14 at full amplitude")
                         }
                         let testBadge = ["KeyPass", "VoiceReady", "VoiceRecording", "VoiceResult"].contains(state)
                         if state == "Listening" || state == "ConfirmCancel" || testBadge, let content = badge.contentView {

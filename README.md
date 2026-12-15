@@ -16,7 +16,7 @@ offline with Whisper or bring your own OpenAI or Google API key.
 ## Get started
 
 The Mac preview requires macOS 14 or later on Apple silicon.
-The download above is 0.4.0. This checkout is 0.16.1 (build 25), a local rehearsal for 1.0. See [known limitations and recovery](docs/RELEASE.md).
+The download above is 0.4.0. This checkout is 0.17.0 (build 26), a local rehearsal for 1.0. See [known limitations and recovery](docs/RELEASE.md).
 The ZIP is ad hoc signed and has no Apple notarization. macOS may prevent a
 downloaded build from opening. You can also build it locally with the steps below.
 
@@ -29,7 +29,7 @@ Settings.
 
 1. Allow the microphone. Choose **System default** to follow your Mac or
    pick a specific input. If that microphone disappears, reconnect it or
-   choose another in **Settings → General**.
+   choose another in **Settings → Audio**.
 2. Download a free Whisper model. Base English runs locally. Choose a
    multilingual model for other languages. **Other providers…** opens Models.
 3. Choose **Type in the active app**, **Type and copy**, **Copy to clipboard**,
@@ -81,24 +81,29 @@ opens History. Previews appear when the menu opens. Turn them off in
 **Settings → Privacy** to hide recent text while sharing your screen.
 With History Off only the latest in-memory result is available.
 
-Choose **Settings → Indicator → Menu bar icon** to switch between Waveform,
+Choose **Settings → Appearance → Menu bar icon** to switch between Waveform,
 Microphone, Key and Speech. Under **Settings → General → On window close**,
 choose **Menu bar** to hide the Dock icon when the status item is visible,
 **Keep in Dock** to leave the app there, or **Quit app** to exit after
 you finish the current take or download. The red button and **⌘W** use
 this choice. **⌘Q** always quits.
 
-If macOS hides the icon, try **Settings → Indicator → Restore icon**. On macOS 26,
+If macOS hides the icon, try **Settings → Appearance → Restore icon**. On macOS 26,
 check **System Settings → Menu Bar → Allow in the Menu Bar** for OpenVoiceKey.
 If the app has no entry, quit and reopen from Finder. When the menu item
 has no visible slot, OpenVoiceKey keeps its Dock icon available.
 
-Switch apps and windows freely while speaking. Put the cursor where you
-want the transcript, then tap again or release your hotkey to stop. Leave the cursor there
-until the text arrives. OpenVoiceKey checks the destination again before
-inserting. If you switch apps after stopping, select text, or focus a secure
-field, it skips insertion. Use **Copy** on the indicator if needed. The
-three-minute automatic stop also skips insertion.
+Switch apps while speaking. Before you stop, click where you want the
+transcript or highlight a single passage to replace it. Leave the field
+and selection unchanged until delivery. OpenVoiceKey checks the app,
+window, field and range again. Replacing a selection skips nearby-text
+formatting and uses range information without reading the selected words.
+
+Changed selections, secure fields and unverifiable destinations can block
+insertion. Use **Copy** on the indicator to recover the result. Editors that
+omit change notifications can hide edits at the exact same range. Avoid
+editing while recognition finishes. The three-minute automatic stop also
+skips insertion.
 
 Press **Esc twice within two seconds** to discard a recording
 or pending transcription. The first press shows a reminder. Holding Esc
@@ -107,14 +112,14 @@ Esc twice inside OpenVoiceKey. The temporary Esc binding ends with the take.
 Cancelling cannot retract audio already sent to a cloud provider.
 
 For Codex, browser editors and chat boxes, try **Type and copy** with
-**Allow ⌘V in verified text fields** on. OpenVoiceKey copies the transcript
+**Allow ⌘V in verified fields** on. OpenVoiceKey copies the transcript
 and sends Paste to the app you focused at Stop if it can still verify the cursor.
 If the destination declines Paste, the transcript stays available for ⌘V.
 
 **Type in the active text box** uses direct Accessibility insertion for native fields.
 Web editors can report that a direct write succeeded without displaying
 anything. OpenVoiceKey uses Paste first in those fields, temporarily
-replacing and restoring the clipboard. Turn off ⌘V in **Settings → General**
+replacing and restoring the clipboard. Turn off ⌘V in **Settings → General → Typing options**
 for direct writes only. A sent Paste or uncertain write is never repeated.
 
 ## Shortcuts, recording and output
@@ -164,7 +169,7 @@ right Option are distinct. Caps Lock and Globe may still trigger system actions.
 
 ### Indicator and output
 
-Choose a position in **Settings → Indicator**. The preview uses generated
+Choose a position in **Settings → Appearance**. The preview uses generated
 levels with the microphone off. **Show on screen** lets you try the real panel.
 
 - **Drop down** is the default. The timer, waveform and Stop appear below the camera.
@@ -179,7 +184,9 @@ levels with the microphone off. **Show on screen** lets you try the real panel.
 
 All four positions use solid black. In Both sides, the upper corners curve
 into the screen edge. A brief reflection follows the opening motion.
-Reduce Motion turns off the highlight and transitions.
+After you stop, a waveform pointing to text and a progress ring show
+transcription in Both sides. The controls fade between states. Reduce Motion
+turns off the highlight and transitions and pauses the ring.
 
 The red Stop button ends the recording and
 transcribes it. Press Esc twice or choose **Cancel dictation** in the menu
@@ -205,13 +212,13 @@ Mac clipboard leaves the slot intact.
 
 ## Sound feedback
 
-**Luma** is the default. In **Settings → Sounds**, select a pack to hear
+**Luma** is the default. In **Settings → Audio**, select a pack to hear
 its Start cue. Try **Start + stop** to compare both cues or play any of
 the six sounds individually. Previews leave the microphone off.
 
-Choose from eleven [lossless packs](Resources/Sounds/CREDITS.md) or open
-**Classics** for Glass and Ceramic. All sounds play offline. The speaker
-on **Dictate** mutes feedback. Adjust volume in Sounds, where you can also
+Choose from eight [lossless packs](Resources/Sounds/CREDITS.md). All sounds
+play offline. The speaker on **Dictate** mutes feedback. Adjust volume in Audio,
+where you can also
 turn off the single processing cue for waits longer than 650 ms.
 
 ![Sound volume and previews](docs/sounds.png)
@@ -259,7 +266,7 @@ lowercase mid-sentence. Unfamiliar names keep their case. Add preferred
 spellings to **Dictionary**. The same cursor offset cannot prove that the
 draft was unchanged.
 
-For text you typed yourself, **Settings → General → Adapt to typed text**
+For text you typed yourself, **Settings → General → Typing options → Adapt to typed text**
 is optional and off by default. In a verified, non-secure editor it requests
 up to three UTF-16 units before the cursor and one after it. Only the
 spacing and punctuation decision is used. Nearby text stays in memory for
@@ -319,6 +326,12 @@ your Mac, language, and audio.
 
 Cloud connectors are experimental. Automated tests use fixture responses only.
 Live service availability, authentication and costs require separate verification.
+
+Select **Download** and continue Setup while the app stays open. Models
+shows connection, progress, verification and retry. A working local model
+stays available until the download verifies and any active take ends. Select
+**Keep using** to stick with it. With no ready model, the hotkey shows
+download status and leaves the microphone off. Quitting cancels a transfer.
 
 Local models are free to use. The app downloads the selected weights from
 [Hugging Face](https://huggingface.co/ggerganov/whisper.cpp) and checks their
@@ -395,7 +408,7 @@ source, verifies its checksum, and links it into the Swift app. Models are separ
 | `bash Scripts/smoke.sh --render-states` | Checks 43 synthetic states at two window sizes in light and dark mode under `.build/smoke` |
 | `bash Scripts/smoke.sh --check-window` | Closes the main window twice and checks a local menu fixture, shortcut handling and Dock restoration |
 | `bash Scripts/smoke.sh --check-panel` | Checks the camera seam, timer, levels and Stop across nine legacy preference combinations. Measures the joined expansion and a simulated waveform take. Reports access status without requesting permission |
-| `bash Scripts/package.sh` | Rebuilds, runs the app test, packages a ZIP with a SHA-256 checksum, verifies the icon and twelve sounds and launches the extracted copy |
+| `bash Scripts/package.sh` | Rebuilds, runs the app test, packages a ZIP with a SHA-256 checksum, verifies the icon and all 48 cues and launches the extracted copy |
 
 The tests use generated speech and never request microphone or Accessibility
 access. Run the app tests from an interactive Mac desktop. After source changes,

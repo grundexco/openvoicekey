@@ -42,7 +42,7 @@ import Foundation
             profile.showMenuPreviews = false
             profile.badge.menuIcon = .microphone
             profile.badge.alignment = .right
-            profile.sound.profile = .ceramic
+            profile.sound.profile = .viola
             try store.save(profile,"settings.json")
             _ = try store.keep(rows,days:profile.retention)
         }
@@ -50,7 +50,7 @@ import Foundation
             guard profile.activation == .hold, profile.microphoneUID == "synthetic-input",
                   profile.setupVersion == "synthetic-version", profile.useNearbyText,
                   !profile.showMenuPreviews else { throw Problem("New setup or privacy choice lost.") }
-            guard profile.badge.menuIcon == .microphone, profile.badge.alignment == .right, profile.sound.profile == .ceramic else { throw Problem("New preferences lost.") }
+            guard profile.badge.menuIcon == .microphone, profile.badge.alignment == .right, profile.sound.profile == .viola else { throw Problem("New preferences lost.") }
         }
         #endif
         print("PASS ·",action,"· Base English checksum, shortcut, model prompt, dictionary, sound, indicator, history and output")

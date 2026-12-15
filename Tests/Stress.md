@@ -14,10 +14,10 @@ One case is one ordered sequence or language pipeline. Every fixed-width sequenc
 
 |Group|Distinct inputs|What the oracle checks|
 |---|---:|---|
-|Delivery|25⁴ = 390625|Four consecutive insertions into a simulated Unicode document. Route table and exact cumulative content cover native, web and persistent paste, refusal, secure or disabled field, invalid selection, process, window, element, offset and focus changes between attempts, clipboard races, fallback disabled and ambiguous errors.|
+|Delivery|29⁴ = 707281|Four consecutive insertions into a simulated Unicode document. Route table and exact cumulative content cover native, web and persistent paste, refusal, secure or disabled field, invalid range, native and web replacement, selection resizing and collapse before fallback, process, window, element, offset and focus changes between attempts, clipboard races, fallback disabled and ambiguous errors.|
 |Session|8⁶ = 262144|Six back-to-back takes with start or listening cancellation, decoding cancellation, double start or stop, stale start or completion and invalid early finish. Check state, token freshness and completion count.|
 |Shortcut|12⁵ = 248832|Five gestures with left and right options, command, repeated edges, counter rollover, simultaneous modifiers, unknown flag, held-key repeat and release at or beyond 1.5 seconds. Compare every delivered key in order.|
 |Retention|19⁴ = 130321|Four writes with a clock advanced to expiry boundaries, retention changes, current, invalid or superseded generation and clipboard type policy. Compare actual ordered survivors with a deadline-based reference list.|
 |Language|16⁴ = 65536|Unicode and multiword replacements × punctuation contexts × cleanup or spelling and filler forms × two provider response formats with success, invalid JSON and six HTTP failures. Verify exact text and refused responses.|
 
-The total is 1,097,458 synthetic cases. There is no inference of independent user trials. The order of steps can produce the same observable outcome for different input sequences. Native field access, focus timing, clipboard restoration, actual shortcuts and speech are separate checks.
+The total is 1,414,114 synthetic cases. There is no inference of independent user trials. The order of steps can produce the same observable outcome for different input sequences. Native field access, focus timing, clipboard restoration, actual shortcuts and speech are separate checks.

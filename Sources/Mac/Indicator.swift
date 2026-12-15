@@ -137,8 +137,8 @@ enum SideBalance: String, CaseIterable {
     }
 
     var count: Int { self == .low || self == .fine ? 11 : 9 }
-    var barWidth: CGFloat { self == .low || self == .narrow ? 3 : 2.5 }
-    var maxHeight: CGFloat { self == .low || self == .petite ? 15 : 17 }
+    var barWidth: CGFloat { self == .low ? 2.75 : self == .narrow ? 3 : 2.5 }
+    var maxHeight: CGFloat { self == .low ? 14 : self == .petite ? 15 : 17 }
 }
 
 // Keep the final frame visible until the panel has completely retracted.
@@ -155,6 +155,16 @@ enum SideBalance: String, CaseIterable {
     @Published private(set) var trace = Array(repeating: 0.0, count: 13)
     @Published var message: BadgeMessage?
     @Published var confirmingCancel = false
+    // Time, sound levels and download percentages must not replay transitions.
+    enum Stage: Equatable {
+        case waveform, confirming, processing(String), model, message(BadgeMessage)
+    }
+    var stage: Stage {
+        if confirmingCancel { return .confirming }
+        if let message { return message.isModel ? .model : .message(message) }
+        if preview || phase == .listening || phase == .starting { return .waveform }
+        return .processing(status)
+    }
     func update(_ app: Controller) {
         guard !app.idle || app.previewing || app.badgeMessage != nil else { return }
         practice = app.practice == .recording
@@ -213,6 +223,12 @@ struct RecordingBadge: View {
                     .lineLimit(1).minimumScaleFactor(0.85).accessibilityLabel("Press Escape again to cancel dictation")
                 Spacer(minLength: 0)
                 if display.phase == .listening { stopControl }
+            } else if let message = display.message, message.isModel {
+                Image(systemName: "arrow.down.circle").foregroundStyle(OVKTheme.amber)
+                Text(message.title).font(.system(size: 12, weight: .medium)).lineLimit(1).minimumScaleFactor(0.85)
+                Spacer(minLength: 0)
+                Button("Models") { app.badgeReview() }.foregroundStyle(OVKTheme.amber)
+                    .anchorPreference(key: BadgeActions.self, value: .bounds) { $0 }
             } else if let message = display.message, message.isTrial {
                 let success = message == .keyPassed
                 Image(systemName: success ? "checkmark.circle.fill" : (message == .sampleArmed ? "mic" : "keyboard"))
@@ -234,7 +250,7 @@ struct RecordingBadge: View {
                     Spacer(minLength: 0)
                     stopControl
                 } else {
-                    ProgressView().controlSize(.mini)
+                    processingRing
                     Text(display.status).lineLimit(1).minimumScaleFactor(0.8)
                 }
             } else if let message = display.message {
@@ -249,7 +265,7 @@ struct RecordingBadge: View {
                         Button("Copy") { app.badgeCopy() }.foregroundStyle(OVKTheme.ivory)
                     }
                     if message != .copied && message != .copy {
-                        Button(message == .access ? "Setup" : "View") { app.badgeReview() }.foregroundStyle(OVKTheme.ivory)
+                        Button(message.isModel ? "Models" : message == .access ? "Setup" : "View") { app.badgeReview() }.foregroundStyle(OVKTheme.ivory)
                     }
                     close("Dismiss") { app.dismissMessage() }
                 }.anchorPreference(key: BadgeActions.self, value: .bounds) { $0 }
@@ -279,20 +295,35 @@ struct RecordingBadge: View {
     private var sideControls: some View {
         let w = display.layout.extensionWidth
         let recording = display.preview || display.phase == .listening
+        let trailing: CGFloat = recording ? 15 : (display.message == nil ? 0 : 10)
         return HStack(spacing: 0) {
             Group {
                 if display.confirmingCancel {
                     Text("Esc again").accessibilityLabel("Press Escape again to cancel dictation")
                 } else if let message = display.message {
-                    Text(message.title)
+                    if message.isModel, message.title.hasPrefix("Downloading · ") {
+                        Label(String(message.title.dropFirst("Downloading · ".count)), systemImage: "arrow.down.circle")
+                            .accessibilityLabel(message.title)
+                    } else {
+                        Text(message.title)
+                    }
                 } else if recording || display.phase == .starting {
                     liveLevels
+                } else if display.phase == .decoding && display.status == Phase.decoding.rawValue {
+                    HStack(spacing: 5) {
+                        Image(systemName: "waveform")
+                        Image(systemName: "arrow.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(.white.opacity(0.76))
+                        Image(systemName: "text.alignleft")
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .accessibilityElement(children: .ignore).accessibilityLabel(display.status)
+                    .help(display.status)
                 } else {
                     Text(display.status)
                 }
             }
             .font(.system(size: 12, weight: .medium)).lineLimit(1).minimumScaleFactor(0.8)
-            .frame(width: w - 14).padding(.leading, 10).padding(.trailing, 4)
+            .frame(width: w - 14).padding(.leading, 8).padding(.trailing, 6)
             Spacer(minLength: 0)
             HStack(spacing: 4) {
                 if let message = display.message {
@@ -300,7 +331,7 @@ struct RecordingBadge: View {
                         Button("Copy") { app.badgeCopy() }
                     }
                     if message != .copied && message != .copy {
-                        Button(message == .access ? "Setup" : "View") { app.badgeReview() }
+                        Button(message.isModel ? "Models" : message == .access ? "Setup" : "View") { app.badgeReview() }
                     }
                     close("Dismiss") { app.dismissMessage() }
                 } else if recording || display.phase == .starting || display.confirmingCancel {
@@ -308,28 +339,44 @@ struct RecordingBadge: View {
                         Text("to cancel").font(.system(size: 10, weight: .medium))
                             .accessibilityHidden(true)
                     } else {
-                        sideTime.padding(.trailing, 4)
+                        sideTime.padding(.trailing, 2)
                     }
                     if recording { stopControl }
                 } else {
-                    ProgressView().controlSize(.mini)
+                    processingRing
                 }
             }
             .font(.system(size: 11, weight: .medium)).lineLimit(1).minimumScaleFactor(0.85)
-            .frame(width: w - 10, alignment: recording ? .trailing : .center)
-            .padding(.trailing, 10)
+            .frame(width: w - trailing, alignment: recording ? .trailing : .center)
+            .padding(.trailing, trailing)
         }.foregroundStyle(.white)
+    }
+
+    // The system mini spinner dims with an inactive NSPanel. A white arc
+    // remains readable against the notch even when another editor has focus.
+    private var processingRing: some View {
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { clock in
+            let cycle = clock.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 0.9) / 0.9
+            ZStack {
+                Circle().stroke(.white.opacity(0.32), lineWidth: 1.6)
+                Circle().trim(from: 0, to: 0.34)
+                    .stroke(.white, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                    .rotationEffect(.degrees(reduceMotion ? -90 : cycle * 360))
+            }
+        }.frame(width: 11, height: 11).padding(1).accessibilityHidden(true)
     }
 
     private var sideTime: some View {
         Text(display.preview ? (display.balance == nil ? "0:00" : "0:24") : display.elapsed)
-            .font(.system(size: 12, weight: .medium)).monospacedDigit().accessibilityLabel("Elapsed time")
+            .font(.system(size: 11, weight: .medium)).monospacedDigit().accessibilityLabel("Elapsed time")
             .accessibilityValue(display.preview ? (display.balance == nil ? "0:00" : "0:24") : display.elapsed)
     }
 
     private var stopSymbol: some View {
-        Circle().fill(Color(red: 0.95, green: 0.235, blue: 0.25)).frame(width: 20, height: 20)
-            .overlay(RoundedRectangle(cornerRadius: 1.9).fill(.white).frame(width: 8, height: 8))
+        let diameter: CGFloat = display.layout.hasSides ? 18 : 20
+        let square: CGFloat = display.layout.hasSides ? 7 : 8
+        return Circle().fill(Color(red: 0.95, green: 0.235, blue: 0.25)).frame(width: diameter, height: diameter)
+            .overlay(RoundedRectangle(cornerRadius: 1.8).fill(.white).frame(width: square, height: square))
             .frame(width: 26, height: 30).contentShape(Rectangle())
     }
 
@@ -354,7 +401,7 @@ struct RecordingBadge: View {
                 liveLevels
             } else {
                 HStack(spacing: 7) {
-                    ProgressView().controlSize(.mini)
+                    processingRing
                     Text(display.status).font(.system(size: 11, weight: .medium)).lineLimit(1)
                 }
             }
@@ -431,6 +478,7 @@ struct RecordingBadge: View {
     private let backing = CAShapeLayer()
     private var closedSize = CGSize.zero
     private var surface: NSView?
+    private weak var content: NSView?
     private var retirement: Task<Void, Never>?
     private let reveal = "reveal"
     private let controls = "controls"
@@ -459,12 +507,45 @@ struct RecordingBadge: View {
         stage.addSubview(view)
         crop.addSubview(stage)
         surface = stage
+        content = view
         aperture.backgroundColor = NSColor.black.cgColor
         aperture.cornerRadius = 18
         aperture.cornerCurve = .continuous
         aperture.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         aperture.anchorPoint = CGPoint(x: 0.5, y: 1)
         return crop
+    }
+
+    // Crossfade only the live controls. SwiftUI immediately owns the new
+    // controls and hit targets. No duplicate views or delayed actions.
+    var changingStage: Bool { content?.layer?.animation(forKey: "transition") != nil }
+    func transition(from old: BadgeDisplay.Stage, to new: BadgeDisplay.Stage, animated: Bool) {
+        guard let layer = content?.layer else { return }
+        guard animated, shown, lastAnimated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            layer.removeAnimation(forKey: "transition")
+            return
+        }
+        guard old != new else { return }
+        let fade = CATransition()
+        fade.type = .fade
+        fade.duration = new == .confirming ? 0.115 : 0.165
+        fade.timingFunction = CAMediaTimingFunction(controlPoints: 0.25, 0.08, 0.24, 1)
+        layer.add(fade, forKey: "transition")
+    }
+
+    // A result needs more room than the waveform. Set the final hit areas
+    // immediately, then reveal the extra space from the last visible edge.
+    private func growForResult(from current: CGRect, to frame: CGRect) {
+        let target = CGRect(origin: .zero, size: frame.size)
+        let growth = CABasicAnimation(keyPath: "bounds")
+        let start = CACurrentMediaTime()
+        growth.beginTime = aperture.convertTime(start, from: nil)
+        growth.fromValue = NSValue(rect: current)
+        growth.toValue = NSValue(rect: target)
+        growth.timingFunction = CAMediaTimingFunction(controlPoints: 0.24, 0.14, 0.22, 1)
+        growth.duration = 0.22
+        if sideways { shapeReveal(from: current, to: target, clock: growth, start: start, entering: false) }
+        aperture.add(growth, forKey: reveal)
     }
 
     private func reset() {
@@ -695,7 +776,13 @@ struct RecordingBadge: View {
         let returning = retirement != nil
         retirement?.cancel()
         retirement = nil
-        let moved = panel.frame != frame || overlap != layout.overlap || closedSize != layout.closedSize || floating != isFloating
+        let prior = panel.frame
+        let oldBounds = aperture.presentation()?.bounds ?? aperture.bounds
+        let sameAnchor = prior.midX == frame.midX && prior.maxY == frame.maxY &&
+                         closedSize == layout.closedSize && sideways == layout.hasSides && overlap == layout.overlap
+        let growing = shown && !returning && lastAnimated && !isFloating && !floating && sameAnchor &&
+                      (frame.width > prior.width || frame.height > prior.height)
+        let moved = prior != frame || overlap != layout.overlap || closedSize != layout.closedSize || floating != isFloating
         floating = isFloating
         let firstSignal = signal && !signaling
         signaling = signal
@@ -720,6 +807,7 @@ struct RecordingBadge: View {
             if !floating && shouldAnimate {
                 aperture.cornerRadius = layout.radius
                 prepare(frame, closed: starting)
+                if growing && !starting { growForResult(from: oldBounds, to: frame) }
             }
         }
         panel.contentView?.layoutSubtreeIfNeeded()
@@ -740,6 +828,7 @@ struct RecordingBadge: View {
     func hide(_ panel: NSPanel, animated: Bool) {
         guard shown else { return }
         shown = false
+        content?.layer?.removeAnimation(forKey: "transition")
         signaling = false
         panel.ignoresMouseEvents = true
         guard animated, lastAnimated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {

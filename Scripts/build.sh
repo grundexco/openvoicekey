@@ -8,6 +8,7 @@ signing=()
 case "${1:-}" in
   "") ;;
   --development) app=dist/Development/OpenVoiceKey.app ;;
+  --fixture) app=dist/Fixture/OpenVoiceKey.app ;;
   --rehearsal)
     identity=-
     signing=(--options runtime --entitlements Resources/Distribution.entitlements)
@@ -20,7 +21,7 @@ case "${1:-}" in
     }
     signing=(--options runtime --timestamp --entitlements Resources/Distribution.entitlements)
     ;;
-  *) echo "Usage: bash Scripts/build.sh [--development|--rehearsal|--distribution]" >&2; exit 2 ;;
+  *) echo "Usage: bash Scripts/build.sh [--development|--fixture|--rehearsal|--distribution]" >&2; exit 2 ;;
 esac
 source Scripts/compiler.sh
 resources="$app/Contents/Resources"
@@ -40,7 +41,12 @@ cp .build/OpenVoiceKey "$app/Contents/MacOS/.OpenVoiceKey.new"
 mv "$app/Contents/MacOS/.OpenVoiceKey.new" "$app/Contents/MacOS/OpenVoiceKey"
 cp Resources/models.json LICENSE .build/whisper-LICENSE.txt "$resources/"
 sed "s/>VERSION</>$version</" Resources/Info.plist > "$app/Contents/Info.plist"
-if [[ "${1:-}" == "--development" ]]; then
+if [[ "${1:-}" == "--fixture" ]]; then
+  # Launch Services can prefer a temporary, newer build over the user's
+  # working copy. The fixture has no access to the live app profile.
+  plutil -replace CFBundleIdentifier -string io.github.grundexco.openvoicekey.fixture "$app/Contents/Info.plist"
+  plutil -replace CFBundleDisplayName -string "OpenVoiceKey Test" "$app/Contents/Info.plist"
+elif [[ "${1:-}" == "--development" ]]; then
   # A single stable identity separates local runs from the release in
   # Launch Services. Never reuse another installation’s privacy grants.
   plutil -replace CFBundleIdentifier -string io.github.grundexco.openvoicekey.dev "$app/Contents/Info.plist"

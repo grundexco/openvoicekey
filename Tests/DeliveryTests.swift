@@ -7,6 +7,7 @@ import Carbon.HIToolbox
 
 private let original = "Before  after"
 private let sample = "Café 42"
+private let selectedOriginal = "Before OLD after"
 private let expected = "Before \(sample) after"
 
 @MainActor private final class TestWindow: NSWindow, WKNavigationDelegate {
@@ -24,16 +25,16 @@ private let expected = "Before \(sample) after"
 
     // An active app may have no key window. Signal from the receiver's event
     // loop after AppKit confirms this specific disposable insertion point.
-    func announceNativeCaret(_ message: String, contents: String = original, offset: Int = 7) {
+    func announceNativeCaret(_ message: String, contents: String = original, offset: Int = 7, length: Int = 0) {
         guard !caretReady, NSApp.isActive, isKeyWindow, firstResponder === editor else { return }
         guard !receivedPaste, editor.string == contents,
-              editor.selectedRange() == NSRange(location: offset, length: 0) else { exit(11) }
+              editor.selectedRange() == NSRange(location: offset, length: length) else { exit(11) }
         testBoard.clearContents()
         guard testBoard.setString(message, forType: .string) else { exit(8) }
         caretReady = true
     }
 
-    func prepareCaret(in view: WKWebView) {
+    func prepareCaret(in view: WKWebView, replace: Bool) {
         guard loaded, isKeyWindow, NSApp.isActive, !preparingCaret else { return }
         preparingCaret = true
         view.evaluateJavaScript("""
@@ -41,10 +42,11 @@ private let expected = "Before \(sample) after"
                 const editor = document.getElementById('editor')
                 editor.focus()
                 const selection = window.getSelection()
-                selection.collapse(editor.firstChild, 7)
-                return document.activeElement === editor && selection.isCollapsed
+                selection.setBaseAndExtent(editor.firstChild, 7, editor.firstChild, \(replace ? 10 : 7))
+                return document.activeElement === editor && selection.isCollapsed === \(replace ? "false" : "true")
                     && selection.anchorNode === editor.firstChild && selection.anchorOffset === 7
-                    && editor.textContent === 'Before  after' && !window.inputReceived
+                    && selection.focusOffset === \(replace ? 10 : 7)
+                    && editor.textContent === '\(replace ? selectedOriginal : original)' && !window.inputReceived
             })()
             """) { [weak self] ok, error in
             guard let self, error == nil, ok as? Bool == true, self.isKeyWindow, NSApp.isActive else { exit(10) }
@@ -88,6 +90,10 @@ private let expected = "Before \(sample) after"
             exit(77)
         }
         do {
+            try await send(mode: "replace")
+            try await send(mode: "replacePaste")
+            try await send(mode: "webSelection")
+            try await send(mode: "changed")
             try await send(mode: "direct")
             try await send(mode: "continuation")
             try await send(mode: "paste")
@@ -110,10 +116,11 @@ private let expected = "Before \(sample) after"
         window.testBoard = NSPasteboard(name: .init(name))
         let text = NSTextView(frame: window.contentView!.bounds.insetBy(dx: 16, dy: 14))
         text.isRichText = false
-        text.string = original
+        let replace = ["replace", "replacePaste", "webSelection", "changed"].contains(mode)
+        text.string = replace ? selectedOriginal : original
         text.font = .systemFont(ofSize: 17)
         window.editor = text
-        if mode == "web" {
+        if mode == "web" || mode == "webSelection" {
             let config = WKWebViewConfiguration()
             config.websiteDataStore = .nonPersistent()
             let web = WKWebView(frame: window.contentView!.bounds, configuration: config)
@@ -122,7 +129,7 @@ private let expected = "Before \(sample) after"
             window.contentView!.addSubview(web)
             web.loadHTMLString("""
                 <meta charset="utf-8"><div contenteditable="true" role="textbox" aria-multiline="true"
-                id="editor" style="white-space:pre-wrap">Before  after</div>
+                id="editor" style="white-space:pre-wrap">\(replace ? selectedOriginal : original)</div>
                 <script>
                 const field = document.getElementById('editor')
                 window.inputReceived = false
@@ -139,7 +146,7 @@ private let expected = "Before \(sample) after"
             window.makeKeyAndOrderFront(nil)
             app.activate(ignoringOtherApps: true)
             window.makeFirstResponder(window.web ?? text)
-            text.setSelectedRange(NSRange(location: 7, length: 0))
+            text.setSelectedRange(NSRange(location: 7, length: replace ? 3 : 0))
         }
         // Two fields with identical contents and caret offsets in the same PID.
         let first: TestWindow? = mode == "windows" ? TestWindow(
@@ -185,11 +192,24 @@ private let expected = "Before \(sample) after"
                         window.announceNativeCaret("switch-ready")
                     }
                 } else if window.web == nil {
-                    window.announceNativeCaret("native-caret-ready")
+                    window.announceNativeCaret("native-caret-ready", contents: replace ? selectedOriginal : original,
+                                              length: replace ? 3 : 0)
+                    if mode == "changed" {
+                        guard text.string == selectedOriginal, !window.receivedPaste else { exit(6) }
+                        switch window.testBoard.string(forType: .string) {
+                        case "alter":
+                            text.setSelectedRange(NSRange(location: 7, length: 2))
+                            if text.selectedRange() != NSRange(location: 7, length: 2) { exit(12) }
+                            window.testBoard.clearContents()
+                            _ = window.testBoard.setString("altered", forType: .string)
+                        case "confirmed-blocked": exit(0)
+                        default: break
+                        }
+                    }
                 }
                 if let web = window.web {
                     if !window.caretReady {
-                        window.prepareCaret(in: web)
+                        window.prepareCaret(in: web, replace: replace)
                     } else {
                         web.evaluateJavaScript("window.inputReceived && field.textContent === 'Before Café 42 after'") { value, _ in
                             if value as? Bool == true && window.receivedPaste { exit(0) }
@@ -198,7 +218,7 @@ private let expected = "Before \(sample) after"
                 } else if mode == "continuation" {
                     if text.string == "Before Please check whether the café opens. The door is blue. after",
                        !window.receivedPaste { exit(0) }
-                } else if text.string == expected && window.receivedPaste == (mode != "direct") { exit(0) }
+                } else if text.string == expected && window.receivedPaste == (mode != "direct" && mode != "replace") { exit(0) }
                 if Date() >= end {
                     fputs("Fixture timed out in \(mode) without confirming its text.\n", stderr)
                     exit(2)
@@ -307,7 +327,8 @@ private let expected = "Before \(sample) after"
     }
 
     @MainActor private static func send(mode: String) async throws {
-        let paste = mode != "direct" && mode != "continuation"
+        let paste = !["direct", "continuation", "replace"].contains(mode)
+        let web = mode == "web" || mode == "webSelection"
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         guard board.setString(sample, forType: .string) else { throw Problem("Test board unavailable.") }
@@ -347,9 +368,9 @@ private let expected = "Before \(sample) after"
             guard board.setString("open-editor", forType: .string) else { throw Problem("Cannot open fixture.") }
             print("PASS · foreground without a window refused before opening the continuation editor")
         }
-        try await waitForCaret(mode == "web" ? "web-caret-ready" : "native-caret-ready", deadlineMS: 900)
+        try await waitForCaret(web ? "web-caret-ready" : "native-caret-ready", deadlineMS: 900)
         if let missingWindow, await missingWindow.resolve() != nil { throw Problem("A stale Stop acquired the new editor.") }
-        if mode == "web" { print("PASS · WebKit confirmed its untouched DOM and collapsed caret") }
+        if web { print("PASS · WebKit confirmed its untouched DOM and", mode == "webSelection" ? "selection" : "collapsed caret") }
         if mode == "unsafe" {
             // Losing focus and a receiver reporting an unsafe write used to
             // produce the same error. Record only test state, never app names.
@@ -436,6 +457,27 @@ private let expected = "Before \(sample) after"
             let status = receiver.isRunning ? "running" : "exit \(receiver.terminationStatus)"
             throw Problem("\(mode) insertion point unavailable after Stop. Fixture active \(active), foreground \(foreground), Secure Input \(secure), \(status).")
         }
+        if ["replace", "replacePaste", "webSelection", "changed"].contains(mode) {
+            guard target.replacesSelection, target.position?.offset == 7, target.position?.length == 3 else {
+                throw Problem("\(mode) did not pin the intended range.")
+            }
+            if mode == "changed" {
+                board.clearContents()
+                guard board.setString("alter", forType: .string) else { throw Problem("Could not request selection change.") }
+                try await waitForCaret("altered", deadlineMS: 900)
+                try await Task.sleep(for: .milliseconds(90))
+                guard inFront(), !target.matches(),
+                      target.insert(sample, fallback: true, board: board, copiedAt: board.changeCount) == .blocked else {
+                    throw Problem("Changed selection was still eligible.")
+                }
+                board.clearContents()
+                _ = board.setString("confirmed-blocked", forType: .string)
+                for _ in 0..<80 where receiver.isRunning { try await Task.sleep(for: .milliseconds(30)) }
+                guard !receiver.isRunning, receiver.terminationStatus == 0 else { throw Problem("Unconfirmed refusal.") }
+                print("PASS · same offset, changed selection length, zero writes")
+                return
+            }
+        }
         if mode == "continuation" {
             let settings = Settings()
             var previous: LastInsertion?
@@ -481,16 +523,17 @@ private let expected = "Before \(sample) after"
         try await Task.sleep(for: .milliseconds(130))
         guard inFront() else { throw Problem("The disposable editor lost focus before insertion.") }
         guard target.matches() else { throw Problem("The disposable editor's field or caret changed.") }
-        let outcome = target.insert(sample, fallback: paste, board: board, copiedAt: mode == "web" ? nil : board.changeCount)
+        let outcome = target.insert(sample, fallback: paste, board: board, copiedAt: web ? nil : board.changeCount)
         print("Fixture", mode, "outcome", outcome)
         guard outcome == (paste ? .pasteSent : .inserted) else {
             throw Problem("Delivery was blocked for the \(paste ? "paste" : "direct") fixture.")
         }
         for _ in 0..<120 where receiver.isRunning { try await Task.sleep(for: .milliseconds(45)) }
-        if mode == "web" { try await Task.sleep(for: .milliseconds(500)) }
+        if web { try await Task.sleep(for: .milliseconds(500)) }
         guard !receiver.isRunning, receiver.terminationStatus == 0, board.string(forType: .string) == sample else {
-            throw Problem("Editor did not confirm \(paste ? "targeted ⌘V" : "direct AX insertion").")
+            let result = receiver.isRunning ? "timeout" : "exit \(receiver.terminationStatus)"
+            throw Problem("\(mode) receiver did not confirm delivery (\(result)). No retry.")
         }
-        print("PASS · independent AppKit process confirmed \(paste ? "targeted ⌘V" : "direct AX insertion") and retained test clipboard")
+        print("PASS · \(mode) independent AppKit process confirmed \(paste ? "targeted ⌘V" : "direct AX insertion") and retained test clipboard")
     }
 }

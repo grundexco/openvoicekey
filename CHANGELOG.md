@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.17.0 · Build 26 · Unreleased Mac rehearsal
+
+- Start a model download and continue Setup. Show connection, progress, verification, retry and cancellation. Keep a working local model available during download and finish the current take before switching.
+- Replace a single, stable selection in an editable field at Stop. Recheck the target, range and available change notifications before insertion. Keep recovery available for uncertain destinations.
+- Separate test and development bundle identities and register the launched app with macOS to resolve the installed name and icon.
+- Group settings into General, Appearance, Audio and Privacy. Enlarge the position preview and give the timer and Stop more room in Both sides. Crossfade controls and use a waveform-to-text symbol during transcription.
+- Keep eight lossless packs with Luma as the default. Retired packs use Luma and retain the user's sound controls.
+
 ## 0.16.1 · Build 25 · Unreleased Mac rehearsal
 
 - Drag the Custom pill through recording, transcription and results. Keep actions clickable and pause message dismissal during a drag.

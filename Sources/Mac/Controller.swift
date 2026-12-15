@@ -22,16 +22,27 @@ enum Page: String, CaseIterable {
 
 enum PreferencesPage: String, CaseIterable {
     case shortcut = "Shortcut", recording = "Indicator", sound = "Sounds", privacy = "Privacy"
+    var title: String {
+        switch self {
+        case .shortcut: return "General"
+        case .recording: return "Appearance"
+        case .sound: return "Audio"
+        case .privacy: return "Privacy"
+        }
+    }
 }
 
 enum BadgeMessage: Equatable {
     case review, copy, copied, attention, failed
+    case model(String)
+    var isModel: Bool { if case .model = self { return true }; return false }
     case localKey, keyOne, keyPassed, otherKey, access
     case tryKey, tryHold, releaseKey, sampleArmed, sampleReady, sampleFailed
     var isTrial: Bool { [.localKey, .keyOne, .keyPassed, .otherKey, .tryKey, .tryHold, .releaseKey, .sampleArmed].contains(self) }
     var isSample: Bool { self == .sampleReady || self == .sampleFailed }
     var title: String {
         switch self {
+        case .model(let status): return status
         case .review: return "Review ready"
         case .copy: return "Text ready"
         case .copied: return "Copied · ⌘V"
@@ -236,7 +247,7 @@ enum BadgeMessage: Equatable {
         }
         switch edge {
         case .began:
-            guard idle, page != .shortcutGuide, page != .setup || practice == .armed else { return }
+            guard idle, page != .shortcutGuide, page != .setup || practice == .armed || noLocalModel else { return }
             toggle(fromShortcut: true)
             heldSession = phase == .listening || phase == .starting ? session.token : nil
         case .ended, .interrupted:
@@ -245,6 +256,10 @@ enum BadgeMessage: Equatable {
             if edge == .interrupted || phase == .starting { cancel(silent: true) }
             else if phase == .listening { stop(fromShortcut: true) }
         }
+    }
+    var canFinishSetup: Bool {
+        setupReady || (downloadingSelection && microphoneReady &&
+            (!settings.output.inserts || (insertionAllowed && scope == .global)))
     }
     var setupReady: Bool {
         canRecord && (!settings.output.inserts || (insertionAllowed && scope == .global))
@@ -300,6 +315,7 @@ enum BadgeMessage: Equatable {
         candidate.disable()
         cancelDownload()
         cancel(silent: true)
+        await transfer?.value
         await engine.shutdown()
     }
     @Published var page = Page.dictate {
@@ -338,10 +354,54 @@ enum BadgeMessage: Equatable {
     private var capturingKey = false
     var statusText: String { editing ? "Editing" : session.phase.rawValue }
     @Published private(set) var catalog: Catalog
-    @Published private(set) var session = Session()
+    @Published private(set) var session = Session() {
+        didSet {
+            if idle, activateWhenIdle != nil {
+                Task { @MainActor [weak self] in self?.activatePendingModel() }
+            }
+        }
+    }
     @Published private(set) var seconds: Double = 0
     @Published private(set) var busyID: String?
     @Published private(set) var progress = 0.0
+    @Published private(set) var downloadError: String?
+    @Published private(set) var failedModel: SpeechModel?
+    private var transferToken = UUID()
+    private var activateWhenIdle: SpeechModel?
+    @Published private var selectAfterDownload = false
+    var pendingDownload: SpeechModel? { selectAfterDownload ? downloading : nil }
+    func selectTransfer(_ model: SpeechModel) {
+        if idle, downloading == model { selectAfterDownload = true }
+    }
+    var downloading: SpeechModel? { catalog.models.first { $0.id == busyID } }
+    var downloadingSelection: Bool {
+        settings.provider == .local && busyID == settings.localID && downloading != nil
+    }
+    var progressLabel: String {
+        if progress == 0 { return "Connecting…" }
+        if progress >= 1 { return "Verifying…" }
+        if progress < 0.01 { return "Downloading · <1%" }
+        return "Downloading · " + String(Int(progress * 100)) + "%"
+    }
+    var noLocalModel: Bool { settings.provider == .local && !ready }
+    var unavailableLabel: String {
+        if downloadingSelection { return progressLabel }
+        return failedModel?.id == settings.localID ? "Download failed" : "Model needed"
+    }
+
+    func chooseInstalled(_ model: SpeechModel) {
+        guard idle, installed(model) else { return }
+        selectAfterDownload = false
+        activateWhenIdle = nil
+        update(\.localID, model.id)
+    }
+
+    private func activatePendingModel() {
+        guard idle, !shuttingDown, let model = activateWhenIdle else { return }
+        activateWhenIdle = nil
+        guard settings.provider == .local, settings.localID != model.id, installed(model) else { return }
+        update(\.localID, model.id)
+    }
     @Published var notice = ""
     @Published private(set) var recovery: (title: String, detail: String)?
     @Published var error = ""
@@ -395,7 +455,7 @@ enum BadgeMessage: Equatable {
                 self.recordTrial(scope: self.scope, outside: !NSApp.isActive)
             } else if self.escapeIsToggle && !self.idle {
                 self.pressEscape()
-            } else if self.page != .setup || self.practice.active { self.toggle(fromShortcut: true) }
+            } else if self.page != .setup || self.practice.active || self.noLocalModel { self.toggle(fromShortcut: true) }
         }
         if !testing {
             feedback.prepare(saved.sound.profile)
@@ -413,6 +473,9 @@ enum BadgeMessage: Equatable {
                 requestedListening = resume
             } else if CommandLine.arguments.contains("--sounds") {
                 preferences = .sound
+                page = .settings
+            } else if CommandLine.arguments.contains("--general") {
+                preferences = .shortcut
                 page = .settings
             } else if CommandLine.arguments.contains("--indicator") {
                 preferences = .recording
@@ -503,7 +566,7 @@ enum BadgeMessage: Equatable {
     func finishSetup(confirmLogin: Bool = false) {
         guard idle else { return }
         setTryMode(false)
-        if setupReady {
+        if canFinishSetup {
             var next = settings
             next.setupCompleted = true
             next.setupVersion = setupVersion
@@ -665,7 +728,12 @@ enum BadgeMessage: Equatable {
             try store.save(next, "settings.json")
             let changedRetention = settings.retention != next.retention
             let checkNow = !settings.autoCheck && next.autoCheck
-            if next.provider != settings.provider || next.localID != settings.localID { spelling.clear() }
+            if next.provider != settings.provider || next.localID != settings.localID {
+                spelling.clear()
+                selectAfterDownload = false
+                activateWhenIdle = nil
+                if badgeMessage?.isModel == true { dismissMessage() }
+            }
             if !testing && next.provider != settings.provider { hasCloudKey = Secrets.hasKey(next.provider) }
             if next.cleanup != settings.cleanup || next.useNearbyText != settings.useNearbyText ||
                 next.output != settings.output || next.retention != settings.retention || next.prompt != settings.prompt ||
@@ -934,27 +1002,73 @@ enum BadgeMessage: Equatable {
         } catch { self.error = error.localizedDescription }
     }
 
-    func download(_ model: SpeechModel) {
-        guard busyID == nil, idle else { return }
+    typealias Installer = @Sendable (SpeechModel, Catalog, URL, @escaping @Sendable (Double) -> Void) async throws -> Void
+    func download(_ model: SpeechModel, install: @escaping Installer = { model, catalog, folder, report in
+        try await Library.install(model, from: catalog, in: folder, progress: report)
+    }) {
+        guard busyID == nil, idle, !shuttingDown, settings.provider == .local,
+              catalog.models.contains(model), !installed(model) else { return }
+        // Keep the current offline model available until the new one verifies.
+        // First installs select their model immediately so Setup can move on.
+        if !ready {
+            update(\.localID, model.id)
+            guard settings.localID == model.id else { return }
+        }
+        selectAfterDownload = true
+        let token = UUID()
+        transferToken = token
         busyID = model.id
         progress = 0
         notice = ""
+        clearDownloadError()
+        if badgeMessage?.isModel == true { dismissMessage() }
         transfer = Task {
-            defer { busyID = nil; onChange?() }
-            do {
-                try await Library.install(model, from: catalog, in: store.models) { [weak self] part in
-                    Task { @MainActor in
-                        if self?.busyID == model.id { self?.progress = part }
-                    }
+            defer {
+                busyID = nil
+                selectAfterDownload = false
+                transfer = nil
+                if badgeMessage?.isModel == true {
+                    display(.model(ready ? "Model ready" : unavailableLabel))
                 }
-                if idle { update(\.localID, model.id) }
-                notice = "\(model.title) verified and installed."
+                onChange?()
+            }
+            do {
+                try await install(model, catalog, store.models) { [weak self] part in
+                    Task { @MainActor in self?.updateProgress(part, model: model, token: token) }
+                }
+                try Task.checkCancellation()
+                guard installed(model) else { throw Problem("The model file is incomplete.") }
+                if selectAfterDownload {
+                    activateWhenIdle = model
+                    activatePendingModel()
+                }
+                notice = "\(model.title) is ready offline."
             } catch {
-                if !Task.isCancelled { self.error = "Download failed. " + error.localizedDescription }
+                guard !Task.isCancelled else { return }
+                failedModel = model
+                switch (error as? URLError)?.code {
+                case .notConnectedToInternet, .networkConnectionLost:
+                    downloadError = "Connection lost. Check your internet connection."
+                case .timedOut:
+                    downloadError = "No data for 30 seconds. Try again."
+                default:
+                    downloadError = (error as? Problem)?.message ?? "Download interrupted. Check your connection and disk space."
+                }
             }
         }
     }
 
+    private func updateProgress(_ part: Double, model: SpeechModel, token: UUID) {
+        guard token == transferToken, busyID == model.id, part.isFinite, part > progress else { return }
+        let old = progressLabel
+        progress = min(1, part)
+        if badgeMessage?.isModel == true && downloadingSelection && progressLabel != old {
+            badgeMessage = .model(progressLabel)
+            onChange?()
+        }
+    }
+
+    func clearDownloadError() { failedModel = nil; downloadError = nil }
     func cancelDownload() { transfer?.cancel() }
 
     func remove(_ model: SpeechModel) {
@@ -971,7 +1085,7 @@ enum BadgeMessage: Equatable {
         guard idle, busyID == nil else { return }
         busyID = "catalog"
         transfer = Task {
-            defer { busyID = nil; onChange?() }
+            defer { busyID = nil; transfer = nil; onChange?() }
             do {
                 let next = try await Library.refresh(current: catalog)
                 try Task.checkCancellation()
@@ -1032,6 +1146,11 @@ enum BadgeMessage: Equatable {
         case .listening: stop(fromShortcut: fromShortcut)
         case .decoding: break
         case .idle:
+            if fromShortcut && noLocalModel && !tryingShortcut && !capturingKey {
+                preview(false)
+                display(.model(unavailableLabel))
+                return
+            }
             let sample = page == .setup && practice == .armed
             guard !capturingKey, !tryingShortcut, page != .shortcutGuide, page != .setup || sample else { return }
             if sample && !canPractice { endPractice(); return }
@@ -1265,7 +1384,7 @@ enum BadgeMessage: Equatable {
 
     private func scheduleDismissal(_ message: BadgeMessage) {
         messageTimer = Task { [weak self] in
-            let duration = message.isTrial ? 3 : (message == .copied ? 2 : 7)
+            let duration = message.isTrial || message.isModel ? 3 : (message == .copied ? 2 : 7)
             do { try await Task.sleep(for: .seconds(duration)) } catch { return }
             self?.dismissMessage()
         }
@@ -1282,6 +1401,12 @@ enum BadgeMessage: Equatable {
         guard idle, badgeMessage != nil else { return }
         if badgeMessage?.isSample == true {
             dismissMessage()
+            showWindow?()
+            return
+        }
+        if badgeMessage?.isModel == true {
+            dismissMessage()
+            if page == .setup { beginSetup(.model) } else { page = .models }
             showWindow?()
             return
         }
@@ -1462,6 +1587,8 @@ extension Controller {
         listenerUnavailable = false
         tryingShortcut = false
         busyID = nil
+        progress = 0
+        clearDownloadError()
         recovery = nil
         notice = ""
         error = ""
@@ -1479,9 +1606,9 @@ extension Controller {
             scope = .local
             if state != "Incomplete" { page = .setup }
         case "Starting", "Listening", "ConfirmCancel", "Transcribing", "Editing", "CustomListening",
-             "CustomConfirmCancel", "CustomTranscribing", "CustomEditing", "CustomStarting", "SidesListening":
+             "CustomConfirmCancel", "CustomTranscribing", "CustomEditing", "CustomStarting", "SidesListening", "SidesTranscribing":
             if state.hasPrefix("Custom") { settings.badge.placement = .custom }
-            if state == "SidesListening" { settings.badge.placement = .sides }
+            if state.hasPrefix("Sides") { settings.badge.placement = .sides }
             let id = session.begin()!
             if !state.hasSuffix("Starting") { _ = session.transition(id, to: .listening) }
             if state.hasSuffix("Transcribing") || state.hasSuffix("Editing") { _ = session.transition(id, to: .decoding) }
@@ -1536,6 +1663,18 @@ extension Controller {
         case "History":
             history = [demo, Entry(text: "Confirm the rehearsal for Thursday.", model: modelTitle, seconds: 4)]
             page = .history
+        case "SetupConnecting", "SetupTransfer", "SetupVerify", "SetupRetry", "PendingModel":
+            guard let model = catalog.models.last else { return }
+            page = state == "PendingModel" ? .dictate : .setup
+            setupStep = .model
+            settings.localID = model.id
+            if state == "SetupRetry" {
+                failedModel = model
+                downloadError = "Connection lost. Check your internet connection."
+            } else {
+                busyID = model.id
+                progress = state == "SetupVerify" ? 1 : state == "SetupConnecting" ? 0 : 0.42
+            }
         case "Models", "Cloud", "Download":
             page = .models
             if state == "Cloud" { settings.provider = .openAI }
@@ -1634,7 +1773,7 @@ extension Controller {
                     windowNumber: 0, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
                     isARepeat: repeating && type == .keyDown, keyCode: UInt16(Shortcut.escape.code))
                 else { throw Problem("Missing Escape event.") }
-                NSApp.sendEvent(event)
+                Shortcut.sendFixture(event)
             }
         }
         try tap()
@@ -1763,6 +1902,27 @@ extension Controller {
         print("PASS · Right Option through Whisper to Insert and copy with simulated false AX success")
         print("PASS · five output choices with isolated clipboards and a missing insertion target")
         let oldTarget = fixtureTarget
+        let selected = NSTextView(frame: editor.frame)
+        let highlight = "🙂 old\nsecond line"
+        selected.string = "Café " + highlight + " after"
+        let range = (selected.string as NSString).range(of: highlight)
+        selected.setSelectedRange(range)
+        let point = TextPosition(pid: 101, window: "test-window" as NSString,
+                                 field: "selected" as NSString, offset: range.location, length: range.length)
+        var pastes = 0
+        fixtureTarget = InsertionTarget(matches: { selected.selectedRange() == range },
+            direct: { _ in writes += 1; return .success }, paste: {
+                pastes += 1
+                return selected.readSelection(from: board)
+            }, position: point, nearby: { preconditionFailure("Read text around selection.") })
+        update(\.useNearbyText, true)
+        try await runTake(moved: false)
+        update(\.useNearbyText, false)
+        guard idle, writes == 0, pastes == 1, !activated, selected.string == "Café " + last.text + " after",
+              board.string(forType: .string) == last.text, recovery == nil else {
+            throw Problem("Highlight was missed, formatted as a continuation or replaced more than once.")
+        }
+        print("PASS · Right Option through Whisper replaced a multiline emoji selection once with surrounding text intact")
         let joined = NSTextView(frame: editor.frame)
         func joinTarget() -> InsertionTarget {
             let point = TextPosition(pid: 101, window: "test-window" as NSString,
@@ -1932,7 +2092,7 @@ extension Controller {
                 let unsafe = InsertionTarget(matches: {
                     InsertionTarget.accepts(role:"AXTextArea", subrole:kind == 4 ? "AXSecureTextField" : nil,
                         protected:kind == 3, disabled:kind == 2, editable:true,
-                        selection:CFRange(location:offset, length:kind == 1 ? 2 : 0)) && kind != 0
+                        selection:CFRange(location:offset, length:kind == 1 ? -1 : 0)) && kind != 0
                 },direct:{ _ in commands += 1; return .success },paste:{ commands += 1; return true })
                 recovery = nil
                 let originalChange = board.changeCount
@@ -2173,5 +2333,102 @@ extension Controller {
         guard Set(files) == ["Models", "settings.json"], history.isEmpty,
               board.string(forType: .string) == "untouched" else { throw Problem("Unexpected data left in isolated store.") }
         print("PASS · 500 full takes, 100 additional interruptions, 10 unloads, no saved audio or history")
+    }
+}
+
+extension Controller {
+    // Runs against the disposable --self-test profile only. The live network
+    // path requires a separate explicit flag and never runs in normal smoke.
+    func checkModelTransfer(live: Bool) async throws {
+        guard testing, let model = catalog.models.last, !installed(model) else { throw Problem("Expected empty fixture.") }
+        testAccess(mic: .authorized, insertion: true)
+        update(\.output, Destination.review)
+        beginSetup(.model)
+        if live { download(model) }
+        else {
+            download(model) { _, _, _, report in
+                report(0.003)
+                try await Task.sleep(for: .milliseconds(70))
+                report(0.36)
+                report(0.19)
+                try await Task.sleep(for: .milliseconds(350))
+                throw URLError(.timedOut)
+            }
+        }
+        guard downloadingSelection, progressLabel == "Connecting…", !canRecord else { throw Problem("Missing initial transfer state.") }
+        setupNext(1)
+        guard setupStep == .output else { throw Problem("Transfer blocked navigation.") }
+        setupNext(-1)
+        guard setupStep == .model else { throw Problem("Transfer blocked Back.") }
+        setupNext(1)
+        setupNext(1)
+        setupNext(1)
+        guard setupStep == .test, canFinishSetup, !canPractice else { throw Problem("Setup cannot finish during a transfer.") }
+        finishSetup()
+        guard settings.setupCompleted == true, page == .dictate else { throw Problem("Setup did not persist.") }
+        toggle(fromShortcut: true)
+        guard idle, badgeMessage?.isModel == true, page == .dictate, last == nil else { throw Problem("Model hotkey did not stay idle.") }
+        page = .settings
+        let start = ContinuousClock.now
+        var prior = 0.0
+        var updates = 0
+        var nextMark = 0.0
+        while busyID != nil {
+            if progress < prior { throw Problem("Transfer went backwards.") }
+            if prior < progress {
+                updates += 1
+                if progress >= nextMark {
+                    print("Transfer", model.title, progressLabel, start.duration(to: .now))
+                    fflush(stdout)
+                    nextMark += 0.1
+                }
+            }
+            prior = progress
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        guard page == .settings, idle, last == nil, updates >= 1 else { throw Problem("Missing background progress.") }
+        if live {
+            guard ready, local == model, failedModel == nil, updates > 1 else {
+                throw Problem(downloadError ?? "Missing verified model.")
+            }
+            try model.verify(store.models.appendingPathComponent(model.filename))
+            print("PASS · live download, byte count and SHA-256", model.title, model.bytes, updates, "updates", start.duration(to: .now))
+            return
+        }
+        guard progress == 0.36, failedModel == model, !canRecord, unavailableLabel == "Download failed" else {
+            throw Problem("Missing timeout or retry state.")
+        }
+        download(model) { _, _, _, _ in try await Task.sleep(for: .seconds(30)) }
+        cancelDownload()
+        await transfer?.value
+        guard busyID == nil, !ready, failedModel == nil, downloadError == nil else { throw Problem("Bad cancellation state.") }
+        print("PASS · navigable Setup, inactive microphone, shortcut status, timeout, retry and cancellation")
+        let items = ["first", "second", "third"].map {
+            SpeechModel(id: $0, title: $0, detail:"test", bytes: 3,
+                        sha256: "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81")
+        }
+        catalog = Catalog(version: 1, revision: catalog.revision, models: items)
+        let install: Installer = { item, _, directory, report in
+            let file = directory.appendingPathComponent(item.filename)
+            try Data([1,2,3]).write(to: file)
+            try item.verify(file)
+            report(1)
+        }
+        try await install(items[0], catalog, store.models) { _ in }
+        chooseInstalled(items[0])
+        download(items[1], install: install)
+        guard ready, local == items[0], pendingDownload == items[1] else { throw Problem("Previous model unavailable.") }
+        chooseInstalled(items[0])
+        await transfer?.value
+        guard ready, local == items[0], installed(items[1]) else { throw Problem("Ignored manual model choice.") }
+        download(items[2], install: install)
+        guard session.begin() != nil else { throw Problem("Could not start synthetic session.") }
+        await transfer?.value
+        guard local == items[0], activateWhenIdle == items[2] else { throw Problem("Changed model during dictation.") }
+        session.cancel()
+        await Task.yield()
+        activatePendingModel()
+        guard ready, local == items[2] else { throw Problem("Did not switch model after dictation.") }
+        print("PASS · previous model usable, manual choice preserved, automatic switch after active take")
     }
 }

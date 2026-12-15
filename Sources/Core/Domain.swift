@@ -36,7 +36,7 @@ struct SpeechModel: Codable, Identifiable, Equatable {
         }
         let sum = hash.finalize().map { String(format: "%02x", $0) }.joined()
         guard count == bytes, sum == sha256 else {
-            throw Problem("Model verification failed. Delete the incomplete model and download it again.")
+            throw Problem("Model verification failed. The incomplete file was discarded.")
         }
     }
 }
