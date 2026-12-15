@@ -51,6 +51,10 @@ actor LocalEngine {
     }
 
     func recognize(_ samples: [Float], model: SpeechModel, path: URL, hint: String = "") throws -> String {
+        try decode(samples, model: model, path: path, hint: hint).text
+    }
+
+    func decode(_ samples: [Float], model: SpeechModel, path: URL, hint: String, retry: Bool = false) throws -> Recognition {
         try prepare(model: model, path: path)
         idle?.cancel()
         defer { scheduleUnload() }
@@ -59,7 +63,7 @@ actor LocalEngine {
         var params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY)
         params.n_threads = Int32(min(6, max(1, ProcessInfo.processInfo.activeProcessorCount - 2)))
         params.no_context = true
-        params.no_timestamps = true
+        params.no_timestamps = !retry
         params.print_progress = false
         params.print_realtime = false
         params.print_timestamps = false
@@ -84,7 +88,23 @@ actor LocalEngine {
         for i in 0..<whisper_full_n_segments(context) {
             if let part = whisper_full_get_segment_text(context, i) { text += String(cString: part) }
         }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var result = Recognition.checked(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        var tokens = 0, weak = 0, uncertainWord = false
+        for segment in 0..<whisper_full_n_segments(context) {
+            for index in 0..<whisper_full_n_tokens(context, segment) {
+                guard whisper_full_get_token_id(context, segment, index) < whisper_token_eot(context) else { continue }
+                tokens += 1
+                let confidence = whisper_full_get_token_p(context, segment, index)
+                if confidence < 0.35 { weak += 1 }
+                // Ignore sentence-initial capitalization and punctuation uncertainty.
+                if confidence < 0.5, index > 0, let token = whisper_full_get_token_text(context, segment, index),
+                   String(cString:token).contains(where: { $0.isLetter || $0.isNumber }) {
+                    uncertainWord = true
+                }
+            }
+        }
+        result.weak = tokens >= 4 && (uncertainWord || weak * 3 >= tokens)
+        return result
     }
 }
 
@@ -215,5 +235,130 @@ enum Library {
             throw Problem("This catalog needs a newer app release.")
         }
         return next
+    }
+}
+
+/// One session owns its buffer and output. Callers serialize drain and stop.
+/// The local engine never sees previous transcripts or other apps' contents.
+actor TakeRecognizer {
+    let engine: LocalEngine
+    let settings: Settings
+    let model: SpeechModel?
+    let stronger: SpeechModel?
+    let directory: URL
+    let hint: String
+    private var windows = AudioWindows()
+    private var result = Recognition()
+    private var lastFailure: Error?
+    private var deferred: [AudioWindows.Block] = []
+    private(set) var completed = 0
+    private(set) var retries = 0
+
+    init(engine: LocalEngine, settings: Settings, catalog: Catalog, directory: URL, hint: String) {
+        self.engine = engine
+        self.settings = settings
+        self.directory = directory
+        self.hint = hint
+        let current = catalog.models.first { $0.id == settings.localID }
+        model = current
+        // Never fetch another model. Preserve the chosen language capability.
+        let candidates = catalog.byDownloadSize
+        if let current, settings.provider == .local, settings.retryUncertain == true,
+           let position = candidates.firstIndex(of: current) {
+            stronger = candidates.dropFirst(position+1).last { item in
+                (current.id.contains(".en") || !item.id.contains(".en")) &&
+                FileManager.default.fileExists(atPath: directory.appendingPathComponent(item.filename).path)
+            }
+        } else { stronger = nil }
+    }
+
+    private func local(_ samples: [Float]) async throws -> Recognition {
+        guard let model else { throw Problem("Choose an installed model.") }
+        let original = try await engine.decode(samples, model: model, path: directory.appendingPathComponent(model.filename), hint: hint)
+        guard original.needsReview || (original.weak && stronger != nil) else { return original }
+        try Task.checkCancellation()
+        retries += 1
+        let candidate = stronger ?? model
+        guard var other = try? await engine.decode(samples, model: candidate, path: directory.appendingPathComponent(candidate.filename),
+                                                   hint: hint, retry: true),
+              !other.needsReview, !other.text.isEmpty else {
+            var held = original
+            held.needsReview = true
+            return held
+        }
+        if other.weak {
+            var held = original
+            if original.text.caseInsensitiveCompare(other.text) != .orderedSame {
+                held.needsReview = true
+                held.alternate = String(other.text.prefix(480))
+            }
+            return held
+        }
+        // Suspected loops always need review even if the second pass looks better.
+        if original.needsReview {
+            other.needsReview = true
+            if other.text.count < original.text.count / 2 { return original }
+        } else if !EditingIntegrity.preserves(original.text, other.text, dictionary: settings.lexicon) {
+            var held = original
+            held.needsReview = true
+            held.alternate = String(other.text.prefix(480))
+            return held
+        }
+        return other
+    }
+
+    func consume(_ frames: [Float], final: Bool, cloudKey: String? = nil,
+                 transport: Cloud.Transport = Cloud.send) async throws {
+        try Task.checkCancellation()
+        windows.add(frames)
+        let remote = settings.provider != .local
+        let width = remote ? PCM.uploadSeconds : AudioWindows.localSeconds
+        while let block = windows.next(final: final, seconds: width) {
+            try Task.checkCancellation()
+            if remote {
+                // Even very long cloud recordings stay in memory until Stop.
+                deferred.append(block)
+                continue
+            }
+            guard let samples = AudioWindows.prepared(block.samples) else { continue }
+            do {
+                let part = try await local(samples)
+                try Task.checkCancellation()
+                if part.text.isEmpty { result.needsReview = true }
+                result.append(part, overlapping: block.overlap)
+                completed += 1
+            } catch {
+                try Task.checkCancellation()
+                result.needsReview = true
+                lastFailure = error
+            }
+        }
+        guard remote, final else { return }
+        guard let cloudKey else { throw Problem("Add a provider key to transcribe.") }
+        for block in deferred {
+            try Task.checkCancellation()
+            guard let samples = AudioWindows.prepared(block.samples) else { continue }
+            do {
+                let text = try await Cloud.transcribe(settings.provider, key: cloudKey, samples: samples,
+                                                      prompt: settings.recognitionPrompt, transport: transport)
+                result.append(.checked(text), overlapping: block.overlap)
+                completed += 1
+            } catch {
+                try Task.checkCancellation()
+                lastFailure = error
+                result.needsReview = true
+                break // Do not issue more paid requests after a provider failure.
+            }
+        }
+        deferred.removeAll()
+    }
+
+    func finish() throws -> (Recognition, Double) {
+        try Task.checkCancellation()
+        guard !result.text.isEmpty else { throw lastFailure ?? Problem("No speech detected. Check the input and try again.") }
+        var checked = Recognition.checked(result.text)
+        checked.needsReview = checked.needsReview || result.needsReview
+        checked.alternate = result.alternate
+        return (checked, Double(windows.total) / Double(PCM.rate))
     }
 }

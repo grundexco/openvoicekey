@@ -3,9 +3,14 @@ import LocalAuthentication
 import Foundation
 
 enum Secrets {
+    #if PERSONAL_BUILD
+    static let service = PersonalFeatures.service
+    #else
+    static let service = "io.github.grundexco.openvoicekey.transcription"
+    #endif
     private static func query(_ provider: Provider) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "io.github.grundexco.openvoicekey.transcription",
+         kSecAttrService as String: service,
          kSecAttrAccount as String: provider.rawValue,
          kSecAttrSynchronizable as String: false]
     }

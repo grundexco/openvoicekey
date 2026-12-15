@@ -16,7 +16,7 @@ offline with Whisper or bring your own OpenAI or Google API key.
 ## Get started
 
 The Mac preview requires macOS 14 or later on Apple silicon.
-The download above is 0.4.0. This checkout is 0.18.0 (build 27), a local rehearsal for 1.0. See [known limitations and recovery](docs/RELEASE.md).
+The download above is 0.4.0. This checkout is 0.19.0 (build 28), a local rehearsal for 1.0. See [known limitations and recovery](docs/RELEASE.md).
 The ZIP is ad hoc signed and has no Apple notarization. macOS may prevent a
 downloaded build from opening. You can also build it locally with the steps below.
 
@@ -102,8 +102,17 @@ formatting and uses range information without reading the selected words.
 Changed selections, secure fields and unverifiable destinations can block
 insertion. Use **Copy** on the indicator to recover the result. Editors that
 omit change notifications can hide edits at the exact same range. Avoid
-editing while recognition finishes. The three-minute automatic stop also
-skips insertion.
+editing while recognition finishes. A take lasts up to **one hour**. The time limit
+leaves a draft for review without automatically pasting or copying it.
+When a local microphone disconnects, the app tries to recover the audio
+already received. An interrupted cloud take is discarded before upload.
+
+Local recognition starts while you speak. It uses windows up to 24 seconds,
+prefers quiet breaks and overlaps continuous speech by one second. Only
+the final result can be delivered. Check joins in long or noisy recordings.
+When the recognizer gets stuck repeating itself, OpenVoiceKey keeps one
+copy of the phrase and the distinct text on either side for review. It
+cannot reconstruct speech that the recognizer missed.
 
 Press **Esc twice within two seconds** to discard a recording
 or pending transcription. The first press shows a reminder. Holding Esc
@@ -230,9 +239,21 @@ or `git hub => GitHub` for a phrase. Try the rules in the preview before recordi
 
 | Mode | Example output with the phrase rule above |
 | --- | --- |
-| Faithful | Um, check the git hub issue. |
+| Verbatim | Um, check the git hub issue. |
 | Spelling | Um, check the GitHub issue. |
 | Natural (default) | Check the GitHub issue. |
+| Polished | Check the GitHub issue. |
+
+Polished also trims some conversational asides and separates longer thoughts
+at explicit transitions. In Natural and Polished, try “Are we ready question
+mark” or “Send it to John, sorry, I mean James.” Spoken commands include
+period, comma, colon, semicolon, dash, space dash, question mark, exclamation
+mark, new line and new paragraph. These are English heuristics. Choose
+Verbatim for discussions about punctuation and literal commands.
+
+Use **Correct…** in the last result to copy a new version of one unique phrase.
+Remembering the spelling is optional. The original entry stays intact and
+nothing is automatically changed in another app.
 
 Natural is the new name for Light. It keeps the saved choice, applies your
 dictionary, trims common English hesitations and punctuates clear lists and
@@ -246,8 +267,9 @@ asking another model to rewrite your request.
 | not 15 no I meant 50 | Not 15 no I meant 50 |
 
 The rules use English cues. Ambiguous phrases can remain long. For the
-recognizer’s own wording and punctuation choose **Faithful**, leave prompt
-editing off and disable Smart transcription if using Google. Recognition
+recognizer’s own wording and punctuation choose **Verbatim**.
+This preserves the old Faithful choice and skips dictionary, cleanup,
+Smart transcription and editing. Your saved prompts remain available. Recognition
 itself can miss words or supply punctuation. There is no automatic training.
 
 ### Picking up mid-sentence
@@ -273,16 +295,20 @@ spacing and punctuation decision is used. Nearby text stays in memory for
 the check, is never sent to a model and is never saved. Editors without
 range support can still use consecutive takes.
 
-The adjustment applies to Natural with prompt editing off. **Type and copy**
+The adjustment applies to Natural and Polished with prompt editing off. **Type and copy**
 copies the exact insertion including any joining space. History, manual Copy
 and clipboard-only outputs keep standalone text.
 
 ## Private spelling preferences
 
 Type preferred names and phrase substitutions in **Dictionary**. Recognition
-hints under **Models → System prompt** apply to the selected model. This build excludes the
-experimental window picker and screen capture. It never needs Screen Recording
-permission. The image test uses generated text only.
+hints under **Models → System prompt** apply to the selected model. For local recognition outside
+Verbatim, open **Spelling from your screen**. Both sources are optional.
+The title switch uses candidate names from a verified editor’s window title at
+Start. No title is saved. For a one-time hint, pick one window using the
+macOS sharing picker. One frame is processed locally with Vision. Confirm
+up to eight names for the next local take. No image is saved. Recognized
+words can still appear in the resulting transcript, history or clipboard.
 
 ![Local dictionary and sample rules](docs/dictionary.png)
 
@@ -302,8 +328,10 @@ used. With a cloud provider, this sends the current transcript and editing
 instructions to the same provider in a second, potentially billable request to
 [GPT-5 mini](https://developers.openai.com/api/docs/models/gpt-5-mini) or
 [Gemini 3.5 Flash-Lite](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite).
-The transcript can include names or phrases expanded by your dictionary.
-To keep those expansions on your Mac, leave cloud editing off.
+Local dictionary substitutions happen after cloud editing. Spoken names
+and any hints you explicitly set for the provider are still sent to it.
+Potential changes to numbers, dates, negations or dictionary spellings can
+trigger review. Always check important facts yourself.
 An empty prompt skips the edit. If editing fails, the pre-edit transcript is
 shown for review without automatic insertion or copying. Check important
 dictations before using them.
@@ -348,15 +376,22 @@ size and SHA-256 digest against the [catalog](Resources/models.json).
 Check for updates manually or opt into daily catalog checks on GitHub.
 New model files require an explicit download. Existing models are never silently
 replaced. Local inference uses Metal with a CPU fallback at model load.
-The model stays warm for two minutes after use.
+The model stays warm for two minutes after use. With a larger compatible
+model already installed, Models lets you opt into another local pass on
+low-confidence speech. This takes extra time. Conflicting facts go to review.
+If a loop is detected the app may try the same model again, even with
+the larger-model setting off. The recovered draft always requires review.
 
 ## Privacy
 
 - The local provider is the default. There is no automatic cloud fallback.
   No analytics, keystroke logging, continuous screen capture or background recording.
-  Standard builds exclude window capture. No screen permission is requested.
+  Normal dictation needs no screen permission. The optional one-window picker
+  runs only when explicitly invoked for local spelling.
 - Audio is processed in memory. OpenVoiceKey saves no audio files from dictation.
-  With a cloud provider selected, a finished recording is sent to that provider.
+  With a cloud provider selected, uploads start at Stop. Long recordings
+  use multiple potentially billable requests of up to three minutes each.
+  The boundaries can overlap briefly to preserve words.
   Its charges and data policies apply. Cancelling after upload starts cannot
   recall data already sent.
 - A chosen microphone ID stays in local settings. Device names and IDs stay out of support summaries.

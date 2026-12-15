@@ -464,6 +464,13 @@ import Foundation
         let signal = try voice.finish()
         precondition(abs(signal.count - 16000) < 32 && signal.contains { $0 > 0.1 })
         precondition(voice.meter().0 == 0)
+        let draining = CaptureBuffer(rate:48000)
+        for _ in 0..<181 { draining.append(audio) }
+        let firstBlock = try draining.drain()
+        precondition(draining.meter().0 == 181 && draining.pendingSeconds == 0 && abs(firstBlock.count-181*16000)<64)
+        draining.append(audio)
+        precondition(draining.meter().0 == 182 && draining.pendingSeconds == 1)
+        print("PASS · frame counter survives draining at 48 kHz beyond former hard cutoff")
         print("PASS · simulated key repeat, silent input rejection and 48 kHz conversion")
     }
 }

@@ -271,7 +271,7 @@ extension NaturalText {
         "is","are","was","were","do","don't","does","did","not","to","be","been","have","has","had",
         "would","should","could","can","just","only","very","really","more","less","all","any",
         "on","into","in","for","at","as","from","by","after","before","with","without","about","of",
-        "please","first","second","third","next","finally","instead","still","want","need","like",
+        "probably","possibly","maybe","already","even","actually","continue","further","please","first","second","third","next","finally","instead","still","want","need","like",
         "we're","you're","they're","we've","you've","they've","that's","there's","let's","isn't","can't","won't"
     ]
     static func canLower(_ token: String, protected: Set<String>) -> Bool {

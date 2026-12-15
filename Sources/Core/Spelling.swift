@@ -18,6 +18,18 @@ enum Spelling {
         return result
     }
 
+    // Only the foreground window title, never body text. No title history.
+    static func context(settings: Settings, secure: Bool, title: () -> String?) -> [String] {
+        guard settings.titleSpelling == true, !secure, settings.provider == .local,
+              settings.cleanup != .faithful, let line = title(), line.utf16.count <= 256,
+              !line.contains(where: { "@:/\\=\n".contains($0) }) else { return [] }
+        let ignored: Set<String> = ["untitled","private","incognito","password","passwords","login","authentication","banking","secure"]
+        let found = candidates([line])
+        let lower = line.lowercased()
+        if ignored.contains(where: { lower.contains($0) }) { return [] }
+        return Array(found.filter { !["New","Tab","File","Window","Document","Untitled","Edit","Search","The"].contains($0) }.prefix(6))
+    }
+
     static func hint(_ terms: [String], settings: Settings) -> String {
         guard settings.provider == .local else { return "" }
         let names = candidates(terms).prefix(8).joined(separator: ", ")

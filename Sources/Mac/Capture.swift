@@ -3,10 +3,12 @@ import AudioToolbox
 import CoreAudio
 import Foundation
 
-// The tap only copies a bounded mono stream. Conversion and inference run after stop.
+// The tap copies mono audio. A worker periodically drains the buffered audio.
+// Meter duration is independent of the amount already transcribed.
 final class CaptureBuffer: @unchecked Sendable {
     private let lock = NSLock()
     private var samples = [Float]()
+    private var frames = 0
     private var power: Float = 0
     private var pendingPeak: Float = 0
     private let limit: Int
@@ -21,14 +23,16 @@ final class CaptureBuffer: @unchecked Sendable {
         guard let channel = buffer.floatChannelData?[0], buffer.format.sampleRate == rate else { return }
         lock.lock()
         defer { lock.unlock() }
-        let count = min(Int(buffer.frameLength), limit - samples.count)
+        let count = min(Int(buffer.frameLength), limit - frames)
         guard count > 0 else { return }
         var sum: Float = 0
         for i in 0..<count {
-            let value = channel[i * buffer.stride]
+            let sample = channel[i * buffer.stride]
+            let value = sample.isFinite ? max(-1, min(1, sample)) : 0
             samples.append(value)
             sum += value * value
         }
+        frames += count
         power = sqrt(sum / Float(count))
         pendingPeak = max(pendingPeak, power)
     }
@@ -41,19 +45,38 @@ final class CaptureBuffer: @unchecked Sendable {
         let rms = max(pendingPeak, power)
         pendingPeak = 0
         let dB = 20 * log10(max(0.000001, Double(rms)))
-        return (Double(samples.count) / rate, min(1, max(0, (dB + 56) / 44)))
+        return (Double(frames) / rate, min(1, max(0, (dB + 56) / 44)))
+    }
+
+    var pendingSeconds: Double {
+        lock.lock()
+        defer { lock.unlock() }
+        return Double(samples.count) / rate
+    }
+
+    func drain() throws -> [Float] {
+        lock.lock()
+        let input = samples
+        samples = []
+        lock.unlock()
+        return input.isEmpty ? [] : try convert(input)
     }
 
     func finish() throws -> [Float] {
         lock.lock()
         let input = samples
         samples = []
+        frames = 0
         power = 0
         pendingPeak = 0
         lock.unlock()
         guard input.count >= Int(rate * 0.20), input.contains(where: { abs($0) > 0.002 }) else {
             throw Problem("No speech detected. Check your input device and try again.")
         }
+        return try convert(input)
+    }
+
+    private func convert(_ input: [Float]) throws -> [Float] {
         if rate == Double(PCM.rate) { return input }
         guard let source = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1),
               let destination = AVAudioFormat(standardFormatWithSampleRate: Double(PCM.rate), channels: 1),
@@ -194,6 +217,7 @@ private final class LiveInput: @unchecked Sendable {
     private var opening: Task<LiveInput, Error>?
     private var active: LiveInput?
     var routeValid: Bool { active?.routeValid ?? false }
+    var stream: CaptureBuffer? { active?.stream }
     var meter: (Double, Double) { active?.stream.meter() ?? (0, 0) }
 
     func start(deviceUID: String?) async throws {

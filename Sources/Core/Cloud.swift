@@ -2,7 +2,8 @@ import Foundation
 
 enum PCM {
     static let rate = 16_000
-    static let maxSeconds = 180
+    static let maxSeconds = 60 * 60
+    static let uploadSeconds = 180
     static func wave(_ samples: [Float]) -> Data {
         let count = UInt32(samples.count * 2)
         var data = Data(capacity: Int(count) + 44)

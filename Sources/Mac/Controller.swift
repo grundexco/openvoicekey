@@ -297,6 +297,8 @@ enum BadgeMessage: Equatable {
         }
     }
     private var work: Task<Void, Never>?
+    private var stream: TakeRecognizer?
+    private var drainTask: Task<Void, Never>?
     private var transferTasks: [String: Task<Void, Never>] = [:]
     private var catalogTask: Task<Void, Never>?
     private var watch: Task<Void, Never>?
@@ -423,6 +425,9 @@ enum BadgeMessage: Equatable {
         let existing = try store.load(Settings.self, "settings.json")
         var saved = existing ?? Settings()
         if existing == nil {
+            #if PERSONAL_BUILD
+            if !testing { saved.lexicon = PersonalFeatures.initialDictionary }
+            #endif
             saved.customShortcut = Shortcut.rightOption
             saved.useCustomShortcut = true
         }
@@ -730,14 +735,16 @@ enum BadgeMessage: Equatable {
             try store.save(next, "settings.json")
             let changedRetention = settings.retention != next.retention
             let checkNow = !settings.autoCheck && next.autoCheck
-            if next.provider != settings.provider || next.localID != settings.localID {
+            if next.provider != settings.provider || next.localID != settings.localID || next.style != settings.style || next.titleSpelling != settings.titleSpelling {
                 spelling.clear()
-                downloads.prefer(nil)
-                activateWhenIdle = nil
+                if next.provider != settings.provider || next.localID != settings.localID {
+                    downloads.prefer(nil)
+                    activateWhenIdle = nil
+                }
                 if badgeMessage?.isModel == true { dismissMessage() }
             }
             if !testing && next.provider != settings.provider { hasCloudKey = Secrets.hasKey(next.provider) }
-            if next.cleanup != settings.cleanup || next.useNearbyText != settings.useNearbyText ||
+            if next.style != settings.style || next.useNearbyText != settings.useNearbyText ||
                 next.output != settings.output || next.retention != settings.retention || next.prompt != settings.prompt ||
                 next.lexicon != settings.lexicon || next.provider != settings.provider || next.localID != settings.localID {
                 remember(nil)
@@ -942,6 +949,19 @@ enum BadgeMessage: Equatable {
     func copyRecent(_ id: UUID) {
         guard let match = recentEntries.first(where: { $0.id == id }) else { return }
         copy(match)
+    }
+
+    func copyCorrection(_ entry: Entry, heard: String, intended: String, rememberRule: Bool) -> Bool {
+        guard idle, last == entry, let correction = WordCorrection(heard, intended),
+              let result = correction.corrected(entry.text) else { return false }
+        if rememberRule {
+            guard settings.style != .verbatim, let updated = correction.appending(to: settings.lexicon) else { return false }
+            update(\.lexicon, updated)
+            guard settings.lexicon == updated else { return false }
+        }
+        guard writeClipboard(entry, payload:result) else { error = "Couldn’t copy. Select the corrected text manually."; return false }
+        notice = "Corrected copy ready. Original unchanged."
+        return true
     }
 
     func copy(_ entry: Entry) {
@@ -1188,6 +1208,12 @@ enum BadgeMessage: Equatable {
                 practice = .recording
             }
             oneTimeNames = !sample && settings.provider == .local ? spelling.consume() : []
+            if !sample, settings.cleanup != .faithful {
+                oneTimeNames += InsertionTarget.spellingHints(settings: settings, testing: testing)
+            } else { oneTimeNames = [] }
+            stream = TakeRecognizer(engine: engine, settings: settings, catalog: catalog, directory: store.models,
+                                    hint: Spelling.hint(oneTimeNames, settings: settings))
+            oneTimeNames = []
             stopped = nil
             measuredRecognition = 0
             play(.down)
@@ -1227,21 +1253,38 @@ enum BadgeMessage: Equatable {
                             // needs the timer once a second, even when it is hidden.
                             if Int(duration) != Int(seconds) {
                                 guard mic.routeValid else {
-                                    fail(Problem("Microphone changed. This recording was discarded."), id)
+                                    stop(interrupted: true)
                                     break
                                 }
                                 seconds = duration
                             }
+                            if !sample, let buffer = mic.stream, buffer.pendingSeconds >= 6 {
+                                drainWhileSpeaking(buffer, id: id)
+                            }
                             onMeter?(time, amplitude)
                             let elapsed = Date().timeIntervalSince(start)
                             if elapsed > duration + 4 {
-                                fail(Problem("Microphone disconnected. Please try again."), id)
+                                stop(interrupted: true)
                                 break
                             }
                             if elapsed >= (sample ? 20 : Double(PCM.maxSeconds)) { stop(automatic: true); break }
                         }
                     }
                 } catch { fail(error, id) }
+            }
+        }
+    }
+
+    // One worker per take. Stop waits for the in-flight window before
+    // flushing its tail. Cancel invalidates both tasks and the session token.
+    private func drainWhileSpeaking(_ buffer: CaptureBuffer, id: UUID) {
+        guard drainTask == nil, session.token == id, phase == .listening, let stream else { return }
+        drainTask = Task {
+            defer { if session.token == id { drainTask = nil } }
+            do {
+                try await stream.accept(buffer, final: false)
+            } catch {
+                if !Task.isCancelled { fail(error, id) }
             }
         }
     }
@@ -1259,14 +1302,16 @@ enum BadgeMessage: Equatable {
         destinationAtStop = nil
     }
 
-    private func stop(fromShortcut: Bool = false, automatic: Bool = false) {
+    private func stop(fromShortcut: Bool = false, automatic: Bool = false, interrupted: Bool = false) {
         heldSession = nil
         // An explicit Finish overrides a pending discard prompt.
         clearConfirmation()
         watch?.cancel()
         let id = session.token
-        guard testing || mic.routeValid else {
-            fail(Problem("Microphone changed. This recording was discarded."), id)
+        let deviceLost = interrupted || (!testing && !mic.routeValid)
+        // Never upload an interrupted take, or treat setup practice as a real draft.
+        if deviceLost && (settings.provider != .local || practice == .recording) {
+            fail(Problem("Microphone disconnected. Nothing was sent."), id)
             return
         }
         guard let buffer = testing ? testInput : mic.stop(), session.transition(id, to: .decoding) else { cancel(); return }
@@ -1277,7 +1322,7 @@ enum BadgeMessage: Equatable {
         let sample = practice == .recording
         clipboardAtStop = !sample && settings.output.copies ? outputBoard?.changeCount : nil
         // Never guess a new destination when the recording limit expires.
-        if !automatic && startedWithShortcut && settings.output.inserts &&
+        if !automatic && !deviceLost && startedWithShortcut && settings.output.inserts &&
             (!sample || (practiceWantsTyping && fromShortcut && canPracticeTyping)) {
             if testing {
                 if let field = fixtureTarget {
@@ -1288,52 +1333,75 @@ enum BadgeMessage: Equatable {
             }
         }
         onChange?()
+        #if PERSONAL_BUILD
+        let profile = PersonalFeatures.writingStyle(settings, eligible: !testing && !sample && destinationAtStop != nil)
+        #else
+        let profile = settings.style
+        #endif
+        let pending = drainTask
         work = Task {
             do {
-                let converted = try await Task.detached { try buffer.finish() }.value
-                try await transcribe(converted, id)
+                await pending?.value
+                try Task.checkCancellation()
+                guard session.token == id, let stream else { return }
+                let start = ProcessInfo.processInfo.systemUptime
+                let key = settings.provider == .local ? nil : try Secrets.read(settings.provider)
+                try await stream.accept(buffer, final: true, cloudKey: key)
+                let (recognition, duration) = try await stream.finish()
+                try Task.checkCancellation()
+                guard session.token == id else { return }
+                self.stream = nil
+                measuredRecognition = (ProcessInfo.processInfo.systemUptime - start) * 1000
+                let warning: String? = deviceLost ? "Microphone disconnected. Check the partial draft." :
+                    (automatic && !sample ? "One-hour limit reached. Check the draft." : nil)
+                try await transcribe(recognition, seconds: duration, id, warning: warning, style: profile)
             } catch { fail(error, id) }
         }
     }
 
-    private func transcribe(_ samples: [Float], _ id: UUID) async throws {
+    private func transcribe(_ recognition: Recognition, seconds: Double, _ id: UUID, warning: String? = nil, style: WritingStyle? = nil) async throws {
         try Task.checkCancellation()
         guard session.token == id else { return }
         let sample = practice == .recording
         if sample && settings.provider != .local { throw CancellationError() }
-        let raw: String
-        if settings.provider == .local {
-            guard let model = local else { throw Problem("Choose an installed model.") }
-            let hint = Spelling.hint(oneTimeNames, settings: settings)
-            oneTimeNames = []
-            let recognitionStart = ProcessInfo.processInfo.systemUptime
-            raw = try await engine.recognize(samples, model: model, path: store.models.appendingPathComponent(model.filename), hint: hint)
-            measuredRecognition = (ProcessInfo.processInfo.systemUptime - recognitionStart) * 1000
-        } else {
-            let provider = settings.provider
-            raw = try await Cloud.transcribe(provider, key: Secrets.read(provider), samples: samples, prompt: settings.prompt)
-        }
-        try Task.checkCancellation()
-        guard session.token == id else { return }
-        var result = Words.apply(raw, mode: settings.cleanup, dictionary: settings.lexicon)
+        let raw = recognition.text
+        var options = settings
+        if let style { options.style = style }
+        let mode = options.cleanup
+        let applyEdit = warning == nil && !sample && mode != .faithful && settings.prompt.wantsEditing && !recognition.needsReview
+        // A local alias must never expand before the cloud editor request.
+        let protectDictionary = applyEdit && settings.provider != .local
+        var result = Words.apply(raw, mode: mode, dictionary: protectDictionary ? "" : settings.lexicon, polished: options.style == .polished)
         guard !result.isEmpty else { throw Problem("No speech detected. Try again closer to the microphone.") }
-        var reviewRequired = false
-        if !sample && settings.prompt.wantsEditing {
+        var reviewReason = warning ?? (recognition.needsReview ? "Part of the recording needs review." : nil)
+        if applyEdit {
             editing = true
             onChange?()
             do {
                 if testing { throw Problem("Fixture editor unavailable.") }
-                result = try await Editing.run(result, settings: settings)
+                let proposal = try await Editing.run(result, settings: settings)
+                let check = Recognition.checked(proposal)
+                if !check.needsReview && EditingIntegrity.preserves(result, proposal, dictionary: settings.lexicon) {
+                    result = proposal
+                } else { reviewReason = "Editing may have changed important details." }
             }
             catch {
                 try Task.checkCancellation()
                 guard session.token == id else { return }
-                reviewRequired = true
+                reviewReason = "Editing didn’t finish."
             }
             try Task.checkCancellation()
             guard session.token == id else { return }
             editing = false
         }
+        if protectDictionary { result = Words.apply(result, mode: .spelling, dictionary: settings.lexicon) }
+        let check = Recognition.checked(result)
+        if check.needsReview {
+            reviewReason = "Repeated text was removed."
+            result = check.text
+        }
+        let reviewRequired = reviewReason != nil
+        if sample && reviewRequired { throw Problem("Try the voice test again.") }
         let resolved = await destinationAtStop?.resolve()
         try Task.checkCancellation()
         guard session.token == id else { return }
@@ -1349,9 +1417,12 @@ enum BadgeMessage: Equatable {
             completePractice(result, target: destinationAtStop == nil ? nil : resolved, id: id)
             return
         }
-        let entry = Entry(text: result, model: modelTitle, seconds: Double(samples.count) / Double(PCM.rate))
+        let entry = Entry(text: result, model: modelTitle, seconds: seconds)
         last = entry
-        recovery = reviewRequired ? ("Editing didn’t finish.", "Review the original transcript. Nothing was inserted or copied.") : nil
+        recovery = reviewReason.map { ($0, "Check the draft before copying. Nothing was inserted or copied.") }
+        if let alternate = recognition.alternate {
+            recovery = ("The two models disagree. Nothing was sent to your text box.", "Second reading of one passage\n“" + alternate + "”")
+        }
         if settings.retention > 0 {
             do { history = try store.keep([entry] + history, days: settings.retention) }
             catch { self.error = "Transcript ready, but history couldn’t be saved." }
@@ -1368,7 +1439,12 @@ enum BadgeMessage: Equatable {
         _ = session.transition(id, to: .idle)
         if !delivered {
             if startedWithShortcut {
-                if reviewRequired || settings.output == .review { display(.review) }
+                if reviewRequired {
+                    if recognition.needsReview { display(.attention) }
+                    else if warning != nil && settings.output.inserts { display(.copy) }
+                    else { display(.review) }
+                }
+                else if settings.output == .review { display(.review) }
                 else if settings.output.copies && lastCopySucceeded { display(.copied) }
                 else if settings.output.copies { display(.attention) }
                 else if settings.output.inserts && !insertionAllowed { display(.access) }
@@ -1512,6 +1588,9 @@ enum BadgeMessage: Equatable {
         session.cancel()
         editing = false
         work?.cancel()
+        drainTask?.cancel()
+        drainTask = nil
+        stream = nil
         watch?.cancel()
         mic.stop()
         clipboardAtStop = nil
@@ -2218,6 +2297,103 @@ extension Controller {
         print("PASS · one-shot local practice, Toggle, Hold, optional typing, confirmation, unsafe target, cancellation, no cloud or history")
     }
 
+    // Exercise the same toggle, capture drain and delivery path as the user.
+    // Inputs are generated test phrases only. Never activate a microphone.
+    func checkLongTake(folder: URL) async throws {
+        guard testing, let model = local else { throw Problem("Expected an isolated local fixture.") }
+        try store.fm.copyItem(at: folder.appendingPathComponent("Models/" + model.filename),
+                              to: store.models.appendingPathComponent(model.filename))
+        testAccess(mic: .authorized, insertion: true)
+        update(\.retention, 0)
+        update(\.output, Destination.both)
+        let board = NSPasteboard.withUniqueName()
+        testBoard = board
+        defer { board.releaseGlobally(); testBoard = nil; testInput = nil; fixtureTarget = nil }
+        guard board.setString("unchanged", forType:.string) else { throw Problem("Cannot prime private pasteboard.") }
+        var writes = [String]()
+        let editor = NSTextView(frame: NSRect(x:0, y:0, width:500, height:160))
+        editor.isRichText = false
+        fixtureTarget = InsertionTarget(matches: { true }, direct: { _ in
+            preconditionFailure("Type and copy should prefer the editor's Paste handler.")
+        }, paste: {
+            guard editor.readSelection(from: board) else { return false }
+            writes.append(editor.string)
+            return true
+        })
+        let capture = CaptureBuffer(rate: 16000)
+        testInput = capture
+        toggle(fromShortcut:true)
+        let id = session.token
+        for i in 1...35 {
+            let file = try AVAudioFile(forReading:folder.appendingPathComponent("phrases/\(i).wav"))
+            guard let pcm = AVAudioPCMBuffer(pcmFormat:file.processingFormat, frameCapacity:96000) else { throw Problem("Invalid input.") }
+            try file.read(into:pcm)
+            let n = Int(pcm.frameLength)
+            pcm.frameLength = 96000
+            (pcm.floatChannelData![0]+n).update(repeating:0,count:96000-n)
+            capture.append(pcm)
+            drainWhileSpeaking(capture,id:id)
+            if i < 35 { await drainTask?.value }
+            guard phase == .listening, writes.isEmpty, last == nil, board.string(forType:.string) == "unchanged"
+                else { throw Problem("Unexpected early Stop or delivery.") }
+        }
+        guard let stream, await stream.completed >= 7, capture.meter().0 == 210 else { throw Problem("No early decoding.") }
+        toggle(fromShortcut:true)
+        await work?.value
+        guard let entry = last, writes == [entry.text], entry.seconds == 210, idle, recovery == nil,
+              board.string(forType:.string) == entry.text, history.isEmpty, !entry.text.isEmpty
+              else { throw Problem("Expected one complete 210-second take. duration \(last?.seconds ?? -1), \(writes.count) writes, \(idle), \(recovery?.0 ?? "no review"), \(board.string(forType:.string) == last?.text), history \(history.count), \(error)") }
+        print("PASS · 210-second toggle, recognition while speaking, exactly one delivery and no history")
+        let unchanged = board.changeCount
+        for phrase in ["I think I would choose this. ", "you know, it’s just really, "] {
+            testInput = CaptureBuffer(rate:16000)
+            toggle(fromShortcut:true)
+            let token = session.token
+            guard session.transition(token,to:.decoding) else { throw Problem("Cannot simulate a decoder result.") }
+            let candidate = Recognition.checked("Keep the opening. " + String(repeating:phrase,count:20) + "Keep the ending.")
+            try await transcribe(candidate, seconds:210, token)
+            guard idle, writes.count == 1, board.changeCount == unchanged, badgeMessage == .attention,
+                  last?.text.contains("Keep the ending.") == true, (last?.text.count ?? 500) < 100,
+                  recovery != nil, history.isEmpty else { throw Problem("Suspect output escaped review.") }
+        }
+        print("PASS · repeated decoder output blocked, distinct prefix and suffix recoverable, real clipboard untouched")
+        let saved = last
+        let pending = CaptureBuffer(rate:16000)
+        let input = try AVAudioFile(forReading:folder.appendingPathComponent("phrases/1.wav"))
+        let pcm = AVAudioPCMBuffer(pcmFormat:input.processingFormat,frameCapacity:96000)!
+        try input.read(into:pcm)
+        for _ in 0..<20 { pending.append(pcm) }
+        testInput = pending
+        toggle(fromShortcut:true)
+        drainWhileSpeaking(pending,id:session.token)
+        let active = drainTask
+        await Task.yield()
+        pressEscape()
+        guard confirmingCancel && !idle else { throw Problem("First Escape discarded the take.") }
+        pressEscape()
+        await active?.value
+        guard idle, self.stream == nil, writes.count == 1, last == saved, board.changeCount == unchanged,
+              history.isEmpty else { throw Problem("Cancellation leaked a streaming result.") }
+        print("PASS · double Escape cancelled in-flight audio with no partial history or delivery")
+        for interrupted in [true, false] {
+            let input = CaptureBuffer(rate:16000)
+            input.append(pcm)
+            testInput = input
+            toggle(fromShortcut:true)
+            stop(automatic: !interrupted, interrupted: interrupted)
+            await work?.value
+            guard idle, writes.count == 1, board.changeCount == unchanged, last != saved, recovery != nil,
+                  recovery?.title.contains(interrupted ? "disconnected" : "limit") == true, history.isEmpty
+            else { throw Problem("Unexpected automatic delivery.") }
+        }
+        print("PASS · device loss and automatic Stop retained a local draft without writing")
+        guard let entry = last, !copyCorrection(saved!, heard:"opening", intended:"start", rememberRule:true),
+              copyCorrection(entry, heard:entry.text, intended:"Updated test sentence.", rememberRule:true),
+              last == entry, writes.count == 1, board.string(forType:.string) == "Updated test sentence.",
+              history.isEmpty, settings.lexicon.contains("Updated test sentence.") else { throw Problem("Correction escaped its boundaries.") }
+        print("PASS · confirmed correction, stale-copy refusal, unchanged history and original text")
+    }
+
     func qualify(folder: URL) async throws {
         guard testing, let model = local, model.id == "base.en", settings.provider == .local,
               !settings.prompt.wantsEditing, !settings.autoCheck else { throw Problem("Unexpected fixture configuration.") }
@@ -2562,5 +2738,13 @@ extension Controller {
         let files = try store.fm.contentsOfDirectory(atPath: store.models.path)
         guard !transfersBusy, ready, files == [tiny.filename], failedModels.isEmpty else { throw Problem("Cancellation left a partial.") }
         print("PASS · live Turbo and Tiny overlapped. Tiny verified", tiny.bytes, "bytes, Turbo cancelled independently, no partials", begin.duration(to: .now))
+    }
+}
+
+extension TakeRecognizer {
+    // Audio conversion is actor-isolated, never on the audio callback or UI.
+    func accept(_ buffer: CaptureBuffer, final: Bool, cloudKey: String? = nil) async throws {
+        try Task.checkCancellation()
+        try await consume(buffer.drain(), final: final, cloudKey: cloudKey)
     }
 }

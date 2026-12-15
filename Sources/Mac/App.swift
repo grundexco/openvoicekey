@@ -3,6 +3,11 @@ import CoreServices
 import SwiftUI
 
 @MainActor final class Application: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
+    #if PERSONAL_BUILD
+    private let profileName = PersonalFeatures.profile
+    #else
+    private let profileName = "OpenVoiceKey"
+    #endif
     private var app: Controller!
     private var status: NSStatusItem?
     private let commands = NSMenu()
@@ -44,8 +49,11 @@ import SwiftUI
             let bundled = try Catalog.parse(Data(contentsOf: manifest))
             let root = testing ? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString) :
                 try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-                    .appendingPathComponent("OpenVoiceKey", isDirectory: true)
+                    .appendingPathComponent(profileName, isDirectory: true)
             app = try Controller(store: Store(root), bundled: bundled, testing: testing)
+            #if PERSONAL_BUILD
+            if testing { try PersonalFeatures.verify(app) }
+            #endif
             buildWindow()
             buildMenu()
             app.resetStatusItem = { [weak self] in self?.installItem() }
@@ -71,10 +79,12 @@ import SwiftUI
                             close.performClick(nil)
                             return
                         }
-                        if CommandLine.arguments.contains("--qualify") {
+                        if CommandLine.arguments.contains("--qualify") || CommandLine.arguments.contains("--check-long") {
                             let data = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
                                 .appendingPathComponent(".build/smoke", isDirectory: true)
-                            try await app.qualify(folder: data)
+                            if CommandLine.arguments.contains("--check-long") {
+                                try await app.checkLongTake(folder:data)
+                            } else { try await app.qualify(folder: data) }
                             await app.shutdown()
                             try FileManager.default.removeItem(at: root)
                             exit(0)
@@ -134,12 +144,12 @@ import SwiftUI
             let alert = NSAlert(error: error)
             alert.messageText = "OpenVoiceKey couldn’t start"
             if error is DecodingError {
-                alert.informativeText = "The saved settings or history could not be read. The originals are unchanged. Back up the OpenVoiceKey folder, then restore the damaged file from a known-good copy."
+                alert.informativeText = "The saved settings or history could not be read. The originals are unchanged. Back up the \(profileName) folder, then restore the damaged file from a known-good copy."
                 alert.addButton(withTitle: "Show folder")
                 alert.addButton(withTitle: "Quit")
                 if alert.runModal() == .alertFirstButtonReturn,
                    let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-                    NSWorkspace.shared.open(support.appendingPathComponent("OpenVoiceKey"))
+                    NSWorkspace.shared.open(support.appendingPathComponent(profileName))
                 }
             } else { alert.runModal() }
             NSApp.terminate(nil)

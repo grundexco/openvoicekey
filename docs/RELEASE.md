@@ -1,6 +1,6 @@
 # Mac installation and recovery
 
-**Status · 0.18.0 (27) is a local rehearsal.** The public preview is older. The rehearsal is ad hoc signed. No public distribution or broad editor compatibility claim is approved.
+**Status · 0.19.0 (28) is a local rehearsal.** The public preview is older. The rehearsal is ad hoc signed. No public distribution or broad editor compatibility claim is approved.
 
 ## What changed
 
@@ -18,11 +18,13 @@ First launch guides you through microphone, model, destination, hotkey and a mic
 
 The sidebar keeps Dictate, History, Dictionary, Models and Settings. Setup is visible until ready and remains available from Settings. Prompts live in Models. General includes shortcut and output.
 
-Natural replaces the Light label and adds local punctuation and sentence joins. Faithful and Spelling stay available. See [cleanup examples and cursor privacy](../README.md#choose-the-right-level-of-cleanup). A typed-text check is optional and disabled by default.
+Record for up to an hour. Local recognition runs in short windows while you speak. A time limit, suspected loop, disputed fact or partial local result requires review before delivery. A cancelled recording is discarded. Cloud uploads start only at Stop and can require several paid requests. Check long recordings for boundary mistakes.
+
+Natural supports spoken punctuation and explicit corrections. Verbatim preserves the old Faithful setting. Spelling and Polished are available too. Optional title hints and one-window spelling operate locally. The larger-model recheck requires installed weights and is off by default. See [cleanup examples and cursor privacy](../README.md#choose-the-right-level-of-cleanup). A typed-text check is optional and disabled by default.
 
 ## Install and update
 
-Use a Developer ID signed and notarized download when the maintainer publishes one. Compare its SHA-256 against the published release. Expand the ZIP, move OpenVoiceKey into Applications and launch that copy from Finder. If Gatekeeper blocks the app, stop and report the build and download source. Do not turn off Gatekeeper. Allow microphone input only when ready to dictate. Choose Review for manual use, or allow Accessibility for insertion. Listening to Right Option and writing to another app require separate checks. No screen permission is required.
+Use a Developer ID signed and notarized download when the maintainer publishes one. Compare its SHA-256 against the published release. Expand the ZIP, move OpenVoiceKey into Applications and launch that copy from Finder. If Gatekeeper blocks the app, stop and report the build and download source. Do not turn off Gatekeeper. Allow microphone input only when ready to dictate. Choose Review for manual use, or allow Accessibility for insertion. Listening to Right Option and writing to another app require separate checks. Normal dictation needs no screen permission.
 
 Before upgrading, finish or discard the current take, quit the app from the menu bar and retain the prior verified download. Back up the OpenVoiceKey folder using Settings → Privacy → Show local storage in Finder. Treat the backup as sensitive plain text. Install the replacement in the same location. Check Setup, dictionary, model, output and retention before speaking. Confirm that the app can open offline after installing a local model. Catalog checks update the list of models only. App updates are manual.
 

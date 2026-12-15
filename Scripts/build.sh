@@ -26,7 +26,7 @@ esac
 source Scripts/compiler.sh
 resources="$app/Contents/Resources"
 mkdir -p "$app/Contents/MacOS" "$resources"
-compile Sources/Mac/{App,Capture,Controller,Desktop,Editing,Feedback,Indicator,OVKTheme,Recorder,Secrets,Views,WindowSpelling}.swift -o .build/OpenVoiceKey
+compile -D WINDOW_SPELLING Sources/Mac/{App,Capture,Controller,Desktop,Editing,Feedback,Indicator,OVKTheme,Recorder,Secrets,Views,WindowSpelling}.swift -o .build/OpenVoiceKey
 cp Resources/OpenVoiceKey.icns "$resources/OpenVoiceKey.icns"
 source Scripts/sounds.sh
 sound_stage="$(mktemp -d "$PWD/.build/sounds.XXXXXX")"

@@ -635,6 +635,18 @@ private struct Cursor {
         return (value as! AXUIElement)
     }
 
+    // Refuse protected, unfocused or non-editable destinations. Read only
+    // the title on an opted-in local take and discard it after filtering.
+    @MainActor static func titleForSpelling() -> String? {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              pid != ProcessInfo.processInfo.processIdentifier else { return nil }
+        var window: AXUIElement?, field: AXUIElement?
+        var rejected = false
+        guard let cursor = read(pid: pid, window: &window, pinnedField: &field, rejected: &rejected),
+              let window, let title = attribute(window, kAXTitleAttribute) as? String, cursor.matches() else { return nil }
+        return title
+    }
+
     @MainActor static func probe(pid: pid_t, window: inout AXUIElement?, pinnedField: inout AXUIElement?, allowPaste: Bool) -> StopDestination.Probe {
         var rejected = false
         guard let cursor = read(pid: pid, window: &window, pinnedField: &pinnedField, rejected: &rejected) else {
@@ -934,5 +946,13 @@ struct LastInsertion {
         guard current else { return }
         board.prepareForNewContents(with: .currentHostOnly)
         if !previous.isEmpty { _ = board.writeObjects(previous) }
+    }
+}
+
+
+extension InsertionTarget {
+    @MainActor static func spellingHints(settings: Settings, testing: Bool) -> [String] {
+        guard !testing else { return [] }
+        return Spelling.context(settings: settings, secure: IsSecureEventInputEnabled(), title: Cursor.titleForSpelling)
     }
 }

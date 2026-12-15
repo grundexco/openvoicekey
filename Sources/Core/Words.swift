@@ -2,7 +2,7 @@ import Foundation
 
 enum Words {
     // One pass prevents a replacement from triggering another rule. Longer phrases win.
-    static func apply(_ source: String, mode: Cleanup, dictionary: String) -> String {
+    static func apply(_ source: String, mode: Cleanup, dictionary: String, polished: Bool = false) -> String {
         var text = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard mode != .faithful else { return text }
         var replacements = [String: String]()
@@ -12,7 +12,7 @@ enum Words {
                   let value = parts.last, !value.isEmpty, value.count <= 120, parts.count <= 2 else { continue }
             replacements[term.lowercased()] = value
         }
-        if mode == .light { text = NaturalText.trimFillers(text) }
+        if mode == .light { text = Spoken.apply(NaturalText.trimFillers(text), polished: polished) }
         let names = replacements.keys.sorted { $0.count > $1.count }.map(NSRegularExpression.escapedPattern)
         if !names.isEmpty, let regex = try? NSRegularExpression(
             pattern: #"(?<![\w@./-])(?:"# + names.joined(separator: "|") + #")(?![\w@/-]|\.\w)"#,
@@ -26,6 +26,7 @@ enum Words {
             text = string as String
         }
         guard mode == .light else { return text }
-        return NaturalText.format(text, protected: NaturalText.protectedWords(Array(replacements.values)))
+        let formatted = NaturalText.format(text, protected: NaturalText.protectedWords(Array(replacements.values)))
+        return polished ? Spoken.paragraphs(formatted) : formatted
     }
 }

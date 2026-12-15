@@ -997,7 +997,7 @@ struct MainView: View {
             }
         } else {
             Label(providerText, systemImage: "cloud").font(.headline)
-            Text("New recordings go to this provider. Fees and provider data policies apply.")
+            Text("Recordings go to this provider after Stop in parts of up to 3 minutes. Fees and provider data policies apply.")
             Button("Manage provider…") { choosingModel = true; app.page = .models }
         }
     }
@@ -1400,6 +1400,7 @@ struct MainView: View {
                 Spacer()
                 if let last = app.last {
                     Text(last.date.formatted(date: .omitted, time: .shortened)).font(.caption).foregroundStyle(theme.secondary)
+                    CorrectionPopover(app:app, original:last).id(last.id)
                     Button { app.copy(last) } label: { Label("Copy", systemImage: "doc.on.doc") }
                     Button { app.clear(last.id) } label: { Image(systemName: "trash") }.help("Delete transcript").accessibilityLabel("Delete transcript")
                 }
@@ -1440,8 +1441,8 @@ struct MainView: View {
 
     private var outputBar: some View {
         HStack(spacing: 18) {
-            Picker("Clean up", selection: app.binding(\.cleanup)) {
-                ForEach(Cleanup.allCases, id: \.self) { Text($0.title).tag($0) }
+            Picker("Clean up", selection: app.binding(\.style)) {
+                ForEach(WritingStyle.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }.fixedSize()
             Spacer()
             Picker("Send to", selection: app.binding(\.output)) {
@@ -1533,6 +1534,13 @@ struct MainView: View {
                 }
             }.card(0)
             Text("Download once from Hugging Face. Dictate offline.").foregroundStyle(theme.secondary).font(.callout)
+            if let active = app.local, app.catalog.models.contains(where: {
+                $0.bytes > active.bytes && (active.id.contains(".en") || !$0.id.contains(".en")) && app.installed($0)
+            }) {
+                Toggle("Retry unclear speech with a larger installed model", isOn: Binding(
+                    get: { app.settings.retryUncertain == true }, set: { app.update(\.retryUncertain, $0) }
+                )).help("Uses a second local model for low-confidence passages. May take longer.")
+            }
             Toggle("Check GitHub for new models daily", isOn: app.binding(\.autoCheck))
                 .help("Model downloads are manual and verified with SHA-256.")
         } else {
@@ -1540,7 +1548,7 @@ struct MainView: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text(provider.rawValue + " API key · Experimental").font(.headline)
                 Text(provider.apiModel).font(.callout.monospaced()).foregroundStyle(theme.secondary)
-                Text("Audio goes to \(provider.rawValue). Prompt editing sends text separately. Provider fees and data policies apply.")
+                Text("Audio goes to \(provider.rawValue). Uploads start after Stop, in parts of up to 3 minutes. Editing sends text separately. Fees and data policies apply.")
                     .fixedSize(horizontal: false, vertical: true)
                 SecureField("Enter a \(provider.rawValue) API key", text: $key).textFieldStyle(.roundedBorder)
                 HStack {
@@ -1556,17 +1564,28 @@ struct MainView: View {
     }
 
     @ViewBuilder private var dictionary: some View {
-        Picker("Cleanup", selection: app.binding(\.cleanup)) {
-            ForEach(Cleanup.allCases, id: \.self) { Text($0.title).tag($0) }
+        Picker("Cleanup", selection: app.binding(\.style)) {
+            ForEach(WritingStyle.allCases, id: \.self) { Text($0.rawValue).tag($0) }
         }.pickerStyle(.segmented).labelsHidden()
-        Text(app.settings.cleanup.detail).foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
-        if app.settings.prompt.wantsEditing {
+        Text(app.settings.style.detail).foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
+        if app.settings.allowsEditor {
             Text("Your editing prompt runs after this preview.")
                 .foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
         }
         Divider()
         #if WINDOW_SPELLING
-        SpellingChooser(spelling: app.spelling, local: app.settings.provider == .local, accent: accent)
+        if app.settings.provider == .local && app.settings.cleanup != .faithful {
+            DisclosureGroup("Spelling from your screen") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Toggle("Use the active window title", isOn: Binding(
+                        get: { app.settings.titleSpelling == true }, set: { app.update(\.titleSpelling, $0) }
+                    )).toggleStyle(.switch)
+                    Text("At Start, use names from the focused editor’s window title on this Mac. No screenshots.")
+                        .font(.callout).foregroundStyle(theme.secondary).fixedSize(horizontal: false, vertical: true)
+                    SpellingChooser(spelling: app.spelling, local: true, accent: accent)
+                }.padding(.top, 10)
+            }
+        }
         #endif
         HStack {
             Text("Names and spellings").font(.headline)
@@ -1587,7 +1606,7 @@ struct MainView: View {
         VStack(alignment: .leading, spacing: 10) {
             Label("Preview", systemImage: "text.badge.checkmark").font(.headline)
             TextField("Sample sentence", text: $sample).textFieldStyle(.roundedBorder)
-            Text(Words.apply(sample, mode: app.settings.cleanup, dictionary: app.settings.lexicon))
+            Text(Words.apply(sample, mode: app.settings.cleanup, dictionary: app.settings.lexicon, polished: app.settings.style == .polished))
                 .textSelection(.enabled).foregroundStyle(theme.secondary)
         }.card()
     }
@@ -1602,6 +1621,9 @@ struct MainView: View {
 
     @ViewBuilder private var history: some View {
         let shown = app.history.filter { search.isEmpty || $0.text.localizedCaseInsensitiveContains(search) }
+        #if PERSONAL_BUILD
+        PersonalShelf(app:app, search:$search)
+        #endif
         TextField("Search transcripts", text: $search).textFieldStyle(.roundedBorder).controlSize(.large)
         Button { app.preferences = .privacy; app.page = .settings } label: {
             Label(app.settings.retention == 0 ? "History off" : retentionText + " · On this Mac", systemImage: "clock")
@@ -1655,7 +1677,7 @@ struct MainView: View {
                 Toggle("Apply after dictation", isOn: app.binding(\.prompt.edit)).toggleStyle(.switch)
                     .disabled(!prompt.edit && (!available || prompt.instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                 Spacer()
-                Text(!available ? "Editing unavailable" : prompt.wantsEditing ? "On" : "Off")
+                Text(app.settings.cleanup == .faithful ? "Off in Verbatim" : !available ? "Editing unavailable" : prompt.wantsEditing ? "On" : "Off")
                     .font(.callout).foregroundStyle(theme.secondary)
             }
             Text(provider == .local
@@ -1908,3 +1930,47 @@ private struct SpellingChooser: View {
     }
 }
 #endif
+
+private struct CorrectionPopover: View {
+    @ObservedObject var app: Controller
+    let original: Entry
+    @State private var showing = false
+    @State private var heard = ""
+    @State private var intended = ""
+    @State private var saveSpelling = false
+    var body: some View {
+        Button("Correct…") { showing = true }.disabled(!app.idle)
+            .popover(isPresented: $showing) {
+                let correction = WordCorrection(heard, intended)
+                let result = correction?.corrected(original.text)
+                let next = correction?.appending(to: app.settings.lexicon)
+                VStack(alignment:.leading, spacing:12) {
+                    Text("Correct one phrase").font(.headline)
+                    TextField("As transcribed", text:$heard)
+                    TextField("Replace with", text:$intended)
+                    if let result {
+                        ScrollView { Text(result).textSelection(.enabled).frame(maxWidth:.infinity, alignment:.leading) }
+                            .frame(maxHeight:120)
+                        if app.settings.style != .verbatim && next != nil {
+                            Toggle("Remember in Dictionary", isOn:$saveSpelling)
+                        } else if next == nil {
+                            Text("Already in Dictionary or no space for a new rule.").foregroundStyle(.secondary)
+                        }
+                    } else if !heard.isEmpty && !intended.isEmpty {
+                        Text("Choose a phrase that occurs once in this transcript.").foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Button("Cancel") { showing = false }.keyboardShortcut(.cancelAction)
+                        Spacer()
+                        Button("Copy corrected") {
+                            if app.copyCorrection(original, heard:heard, intended:intended, rememberRule:saveSpelling) { showing = false }
+                        }.disabled(!app.idle || app.last != original || result == nil || (saveSpelling && next == nil))
+                    }
+                }.padding(18).frame(width:350)
+                    .onDisappear { heard = ""; intended = ""; saveSpelling = false }
+                    .onChange(of:heard) { _,_ in saveSpelling = false }
+                    .onChange(of:intended) { _,_ in saveSpelling = false }
+                    .onChange(of:app.idle) { _,_ in showing = false }
+            }
+    }
+}

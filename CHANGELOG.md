@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.19.0 · Build 28 · Unreleased Mac rehearsal
+
+- Record up to one hour. Process local speech during the take, recover partial local results and keep suspect repetitions out of automatic delivery.
+- Add optional local model rechecks, quiet-speech leveling, low-frequency filtering and a generated-audio benchmark. Cloud requests begin after Stop and may incur multiple charges.
+- Add spoken punctuation, explicit corrections, Verbatim and Polished. Protect important details during editing. Apply local aliases after cloud editing.
+- Offer optional window-title spelling or one manually chosen window with on-device word selection. No continuous capture. Copy an explicit correction and optionally remember it without rewriting the original entry.
+
 ## 0.18.0 · Build 27 · Unreleased Mac rehearsal
 
 - Download two local models together. Check either from the menu bar and cancel or retry independently. Use the first ready model while waiting for a larger one. Preserve explicit model choices and never switch mid-take.

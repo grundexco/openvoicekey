@@ -10,3 +10,5 @@ swiftc -swift-version 5 -parse-as-library Sources/Core/*.swift Sources/Mac/{Capt
 .build/desktop-tests
 swiftc -swift-version 5 -parse-as-library Sources/Core/*.swift Sources/Mac/Secrets.swift Tests/PrivacyTests.swift -o .build/privacy-tests
 .build/privacy-tests
+swiftc -swift-version 5 -parse-as-library Sources/Core/*.swift Tests/LongTakeTests.swift -o .build/long-take-tests
+.build/long-take-tests

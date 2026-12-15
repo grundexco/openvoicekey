@@ -83,9 +83,15 @@ enum Cleanup: String, Codable, CaseIterable {
 }
 
 struct Settings: Codable {
+    #if PERSONAL_BUILD
+    var personalStyles: [String:String]?
+    #endif
     var provider = Provider.local
     var localID = "base.en"
     var cleanup = Cleanup.light
+    var retryUncertain: Bool?
+    var polished: Bool?
+    var titleSpelling: Bool?
     private var adjacentText: Bool?
     var useNearbyText: Bool {
         get { adjacentText ?? false }

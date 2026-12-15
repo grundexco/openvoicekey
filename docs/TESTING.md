@@ -4,11 +4,11 @@ Use test-owned data only. Keep logs, audio, API keys, screenshots of personal wo
 
 ## Formatting and navigation
 
-Use the examples in [FormattingTests](../Tests/FormattingTests.swift) to compare Natural and Faithful. In Dictionary try a list, a multi-part instruction, a correction and a command. Disable optional editing. Use three takes in a disposable document. Start with “Please check whether.”, then “The café opens.” and “The door is blue.” Verify one joined phrase and a new sentence, unchanged adjacent text, and standalone entries in History. With Type and copy check the leading space. Repeat after moving the cursor, switching field or window, changing the destination, cancelling, choosing Faithful and waiting 90 seconds.
+Use the examples in [FormattingTests](../Tests/FormattingTests.swift) to compare Natural and Verbatim. In Dictionary try a list, a multi-part instruction, a correction and a command. Disable optional editing. Use three takes in a disposable document. Start with “Please check whether.”, then “The café opens.” and “The door is blue.” Verify one joined phrase and a new sentence, unchanged adjacent text, and standalone entries in History. With Type and copy check the leading space. Repeat after moving the cursor, switching field or window, changing the destination, cancelling, choosing Verbatim and waiting 90 seconds.
 
 With Adapt to typed text off, typing text first should leave the dictated capitalization alone. Enable it only in the disposable profile. Check spaces, line breaks, punctuation on the right, protected fields, unsupported editors, unavailable ranges and a moved caret. No field text belongs in logs, model requests or history.
 
-Check the five everyday sidebar actions, the conditional Setup entry, Settings → Setup, the Command-comma shortcut, General, Appearance, Audio, Privacy, History retention and Models → System prompt. Check the centered record button before the first result and the compact controls afterwards. Confirm light and dark at 804 × 592 and 912 × 654. The scored benchmark uses Faithful for raw recognition. The 500 additional endurance cycles use Natural.
+Check the five everyday sidebar actions, the conditional Setup entry, Settings → Setup, the Command-comma shortcut, General, Appearance, Audio, Privacy, History retention and Models → System prompt. Check the centered record button before the first result and the compact controls afterwards. Confirm light and dark at 804 × 592 and 912 × 654. The scored benchmark uses Verbatim for raw recognition. The 500 additional endurance cycles use Natural.
 
 On a light menu bar, check the 20-point Stop circle is vertically centered. Drop down uses a 34-point row with 7 points on either side of Stop. Both sides stays within the camera height during opening, retraction and reversal. The camera footprint must remain solid black and free of controls. Verify that saved Left and Right settings use this layout. The panel test compares the scaled map with the actual display, samples floating opacity, checks the outline and sends synthetic drag events to the test panel’s grip. It excludes the Stop target. Run the test app through `bash Scripts/smoke.sh --check-window --check-panel` and `bash Scripts/smoke.sh --check-panel --check-inactive` for the separate background check. Run `bash Scripts/smoke.sh --check-close-quit` after building. The latter should exit normally via the real red close button.
 
@@ -94,3 +94,27 @@ Test 100 negatives separately. Cover 10 offsets in each of these 10 situations: 
 Recruit ten consenting volunteers only after trusted install is verified and the owner approves outreach. Do not include the developer in the ten. Use a fresh account with normal Gatekeeper. Give every participant the same download and the task “Install the app and dictate a short sentence into an empty document. Show how you would recover your words if the insertion failed.” Offer no setup coaching. Stop at five minutes. Record download time separately and include it in elapsed time. Record whether the person understood the destination and privacy choices. Require 9/10 completed first dictations in five minutes.
 
 For one week allow voluntary use with no reminders or automatic analytics. At the end ask participants to tally distinct days used and whether they recovered failed results. Require 7/10 using it on three or more days. Opt-in counts only. Record aggregate device types, voluntary use, physical shortcut outcomes, recovery, microphone quality and sound ratings separately. No dictated text, recordings, personal identifiers, secrets or clipboard contents. Missing responses stay unverified. Repeat the speech rubric with consensual real speech before making user-accuracy claims.
+
+## Long recordings and confidence
+
+Run the following after building the rehearsal in dist and preparing the 50
+generated phrases with the offline qualification script. Use only a disposable
+profile. The second command needs verified Base English and Turbo weights in
+the same test model directory. Remove the Turbo flag for Base alone. The hour
+test feeds generated PCM faster than real time. Record elapsed time, memory,
+first-pass errors and time to finish independently of physical microphone trials.
+
+```sh
+dist/OpenVoiceKey.app/Contents/MacOS/OpenVoiceKey --self-test --check-long
+bash Scripts/test-stream.sh --turbo > .build/short.log 2>&1
+bash Scripts/test-stream.sh --turbo --hour > .build/hour.log 2>&1
+python3 Scripts/score-stream.py .build/short.log .build/hour.log
+```
+
+Inspect every changed quantity in the noise sweep. Compare deliberate repetitions,
+two loop patterns, silence, rumble, unbroken speech, sentence boundaries and
+spoken-command examples. Turn History off and cancel a take during an active
+decode. The original clipboard and preceding result must survive. Use generated
+text for Vision tests. Do not use personal windows, a real calendar or private
+conversation history. Real microphone, editor and long-session trials require
+separate, explicit participation.
