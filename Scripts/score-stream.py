@@ -28,16 +28,30 @@ def align(a,b):
     return [(x,y) for _,_,x,y in edits[::-1]]
 import sys
 lines=[x.split('\t')[0] for x in Path('Tests/Phrases.tsv').read_text().splitlines()]
+failed = []
 for log in sys.argv[1:]:
     text=Path(log).read_text().splitlines()
     length=600 if any('3600.0 seconds' in x for x in text) else 35
     reference=' '.join((lines*12)[:length])
     for tag in ['BASELINE ','STREAM ']:
         output=next((x[len(tag):] for x in text if x.startswith(tag)),None)
-        if output is None: continue
+        if output is None:
+            if tag == "STREAM ": failed.append((log,"missing stream"))
+            continue
         a,b=normalized(reference),normalized(output)
+        # Aggregate WER can hide a reversal such as can vs can't.
+        if tag == "STREAM ":
+            for phrase in ("do not delete the original document", "do not send the message",
+                           "our team can work offline all afternoon"):
+                def occurrences(values):
+                    return (" "+" ".join(values)+" ").count(" "+phrase+" ")
+                if occurrences(a)!=occurrences(b):
+                    failed.append((log,phrase,occurrences(a),occurrences(b)))
         diffs=align(a,b)
         print(Path(log).name,tag,'normalized reference',len(a),'output',len(b),'diff spans',len(diffs),'largest missing span',max([0]+[len(x) for x,y in diffs]))
         if length<600:
             print('Raw word distance',distance(words(reference),words(output)),'/',len(words(reference)))
         for x,y in diffs[:8]: print(' '.join(x[:18]),'->',' '.join(y[:18]))
+if failed:
+    raise SystemExit("Check critical speech before delivery " + str(failed))
+print("PASS · critical positive and negative statements preserved in streamed fixtures")

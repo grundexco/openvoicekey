@@ -108,7 +108,7 @@ When a local microphone disconnects, the app tries to recover the audio
 already received. An interrupted cloud take is discarded before upload.
 
 Local recognition starts while you speak. It uses windows up to 24 seconds,
-prefers quiet breaks and overlaps continuous speech by one second. Only
+starts a fresh pass after a two-second pause and overlaps continuous speech by one second. Only
 the final result can be delivered. Check joins in long or noisy recordings.
 When the recognizer gets stuck repeating itself, OpenVoiceKey keeps one
 copy of the phrase and the distinct text on either side for review. It

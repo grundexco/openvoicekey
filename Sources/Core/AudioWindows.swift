@@ -19,8 +19,37 @@ struct AudioWindows {
 
     mutating func next(final: Bool, seconds: Int = localSeconds) -> Block? {
         let end = seconds * PCM.rate
-        guard !pending.isEmpty, final || pending.count >= end else { return nil }
+        guard !pending.isEmpty else { return nil }
         let prior = overlap
+        // A long pause separates independent utterances. Keeping their decoder
+        // contexts together can carry a negation across unrelated sentences.
+        // Use this only for local recognition, never to multiply paid requests.
+        // Split the silence and account for all samples without trimming speech.
+        let step = PCM.rate / 50
+        if seconds == Self.localSeconds && pending.count >= 3*PCM.rate {
+            var heard = false
+            var silence = 0
+            for i in stride(from:0, through:min(end,pending.count)-step, by:step) {
+                var power: Float = 0
+                for x in pending[i..<(i+step)] { power += x*x }
+                if prior && i < Self.tail { continue }
+                if power >= 0.00000036 * Float(step) {
+                    heard = true
+                    silence = 0
+                } else if heard {
+                    silence += 1
+                    if silence >= 100 {
+                        let cut = i+step-PCM.rate
+                        if final && pending.count <= end && !pending[(i+step)...].contains(where:{ abs($0) > 0.0006 }) { break }
+                        let part = Block(samples:Array(pending.prefix(cut)), overlap:prior)
+                        pending.removeFirst(cut)
+                        overlap = false
+                        return part
+                    }
+                }
+            }
+        }
+        guard final || pending.count >= end else { return nil }
         if final && pending.count <= end {
             let samples = pending
             pending = []
@@ -30,7 +59,6 @@ struct AudioWindows {
             return Block(samples: samples, overlap: prior)
         }
         // Choose the middle of a quiet 160 ms interval in the last 6 s.
-        let step = PCM.rate / 50
         var quiet = 0
         var cut = end
         overlap = true

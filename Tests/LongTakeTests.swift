@@ -80,6 +80,16 @@ import Foundation
         cfg.provider = .local
         cfg.style = .verbatim
         precondition(Spelling.context(settings:cfg,secure:false,title:{fatalError()}).isEmpty)
+        var paused = AudioWindows()
+        let signal = [Float](repeating:0.12, count:PCM.rate)
+        let pause = [Float](repeating:0, count:2*PCM.rate)
+        paused.add(signal+pause+signal)
+        guard let start = paused.next(final:false), let end = paused.next(final:true) else { throw Problem("Joined across a long pause.") }
+        precondition(!start.overlap && !end.overlap && start.samples + end.samples == signal+pause+signal)
+        paused.add(signal+pause+signal)
+        precondition(paused.next(final:false, seconds:PCM.uploadSeconds) == nil)
+        precondition(paused.next(final:true, seconds:PCM.uploadSeconds)?.samples.count == 4*PCM.rate)
+        print("PASS · long pause separates local decoder context without changing provider request count")
         var windows = AudioWindows()
         let voice = [Float](repeating:0.1,count: PCM.rate*6)
         var seen = 0
